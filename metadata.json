@@ -1,0 +1,6 @@
+{
+  "name": "دار التجارة | متجر إلكتروني متكامل",
+  "description": "منصة تجارة إلكترونية احترافية متكاملة بنظام مراجعة واعتماد المنتجات، سلة مشتريات، الدفع عند الاستلام والإلكتروني، ولوحة تحكم إدارية متقدمة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
