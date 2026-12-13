@@ -1,18 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ArrowLeft, ShieldCheck, Star, Truck, RefreshCw, CreditCard } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
-import { fetchApprovedReviews } from '../../services/storeService';
-import { ProductReview } from '../../types/store';
 import { ProductCard } from './ProductCard';
 
 export function HomeView() {
-  const { navigate, banners, categories, products, loadingStore } = useStore();
+  const { navigate, banners, categories, products, reviews, loadingStore } = useStore();
   const [activeTab, setActiveTab] = useState<'best' | 'new' | 'featured' | 'offers'>('best');
-  const [reviews, setReviews] = useState<ProductReview[]>([]);
-
-  useEffect(() => {
-    fetchApprovedReviews().then(setReviews).catch(() => setReviews([]));
-  }, []);
 
   const heroBanner = banners.find((b) => b.placement === 'hero' && b.active);
   const rootCategories = categories.filter((c) => !c.parentId);
@@ -37,15 +30,15 @@ export function HomeView() {
           <div className="lg:col-span-5 p-8 sm:p-10 flex flex-col justify-center gap-6">
             <div>
               <p className="text-xs font-semibold text-amber-800 mb-3">
-                متجر متكامل · شحن لجميع المحافظات
+                متجر ملابس متكامل · شحن لجميع المحافظات
               </p>
               <h1 className="text-3xl sm:text-4xl font-bold text-stone-900 leading-tight text-balance font-display">
-                {heroBanner?.title || 'تشكيلة مختارة بعناية — جودة عالية وتجربة شراء سريعة'}
+                {heroBanner?.title || 'تشكيلة ملابس الموسم — خامات قطنية فاخرة وتصاميم عصرية'}
               </h1>
             </div>
             <p className="text-sm sm:text-base text-stone-600 leading-relaxed">
               {heroBanner?.subtitle ||
-                'تسوق الملابس القطنية والإلكترونيات والحقائب ومستلزمات المنزل بأسعار واضحة مع الدفع عند الاستلام أو الإلكتروني.'}
+                'تسوق أحدث التيشيرتات القطنية، الهوديز، القمصان، البناطيل، والجاكيتات بأسعار واضحة مع الدفع عند الاستلام أو الإلكتروني.'}
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -53,7 +46,7 @@ export function HomeView() {
                 onClick={() => navigate(heroBanner?.ctaLink || '/category/all')}
                 className="inline-flex items-center gap-2 px-6 py-3 bg-stone-900 text-white text-sm font-semibold rounded-lg hover:bg-stone-800 transition-colors"
               >
-                <span>{heroBanner?.ctaText || 'تسوق المنتجات'}</span>
+                <span>{heroBanner?.ctaText || 'تسوق الملابس'}</span>
                 <ArrowLeft className="w-4 h-4" />
               </button>
               <button
@@ -68,8 +61,8 @@ export function HomeView() {
 
           <div className="lg:col-span-7 min-h-[260px] lg:min-h-[420px] bg-stone-100">
             <img
-              src={heroBanner?.imageUrl || '/src/assets/images/hero_modern_commerce_1796748902640.jpg'}
-              alt={heroBanner?.title || 'واجهة المتجر'}
+              src={heroBanner?.imageUrl || '/src/assets/images/hero_apparel_fashion_1797084652256.jpg'}
+              alt={heroBanner?.title || 'تشكيلة الملابس'}
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
@@ -95,15 +88,15 @@ export function HomeView() {
           <div className="bg-white border border-stone-200 rounded-xl p-4 flex items-center gap-3">
             <RefreshCw className="w-5 h-5 text-stone-800 shrink-0" />
             <div>
-              <p className="text-sm font-semibold text-stone-900">استبدال واسترجاع مرن</p>
+              <p className="text-sm font-semibold text-stone-900">استبدال المقاسات بمرونة</p>
               <p className="text-xs text-stone-500">خلال 14 يوماً وفق السياسة</p>
             </div>
           </div>
           <div className="bg-white border border-stone-200 rounded-xl p-4 flex items-center gap-3">
             <ShieldCheck className="w-5 h-5 text-stone-800 shrink-0" />
             <div>
-              <p className="text-sm font-semibold text-stone-900">منتجات مراجعة ومعتمدة</p>
-              <p className="text-xs text-stone-500">فحص جودة قبل النشر</p>
+              <p className="text-sm font-semibold text-stone-900">خامات قطنية ومعتمدة</p>
+              <p className="text-xs text-stone-500">فحص جودة وتقفيل قبل النشر</p>
             </div>
           </div>
         </div>
@@ -194,9 +187,9 @@ export function HomeView() {
           </div>
         ) : displayProducts.length === 0 ? (
           <div className="bg-white border border-stone-200 rounded-xl p-10 text-center">
-            <h3 className="text-lg font-bold text-stone-900 mb-2">لا توجد منتجات منشورة حالياً</h3>
+            <h3 className="text-lg font-bold text-stone-900 mb-2">لا توجد ملابس منشورة حالياً</h3>
             <p className="text-sm text-stone-600 max-w-md mx-auto mb-6">
-              يظهر في المتجر فقط المنتجات المعتمدة والمنشورة من لوحة تحكم المدير.
+              سيتم عرض تشكيلة الملابس المعتمدة والمتوفرة هنا فور توفرها.
             </p>
             <div className="flex items-center justify-center gap-3">
               <button

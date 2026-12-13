@@ -56,8 +56,8 @@ export function Navbar() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="فتح القائمة"
-              className="md:hidden p-2 -mr-2 text-stone-700 hover:text-stone-900"
+              aria-label="فتح القائمة الجانبية"
+              className="p-2 -mr-2 text-stone-700 hover:text-stone-900 rounded-lg hover:bg-stone-100 transition-colors"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -146,7 +146,7 @@ export function Navbar() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث باسم المنتج أو المواصفات أو رمز SKU..."
+                placeholder="ابحث باسم القطعة أو الخامة أو المقاس أو رمز SKU..."
                 autoFocus
                 className="flex-1 bg-white border border-stone-300 rounded-lg px-4 py-2 text-sm text-stone-900 focus:outline-none focus:border-stone-900"
               />
@@ -169,14 +169,14 @@ export function Navbar() {
         )}
       </header>
 
-      {/* Mobile Navigation Drawer */}
+      {/* Side Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
+        <div className="fixed inset-0 z-50 flex">
           <div
             className="fixed inset-0 bg-black/40"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative w-72 max-w-[85vw] bg-white h-full p-6 overflow-y-auto flex flex-col gap-6">
+          <aside className="relative w-72 max-w-[85vw] bg-white h-full p-6 overflow-y-auto flex flex-col gap-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-stone-200 pb-4">
               <span className="font-bold text-lg font-display text-stone-900">
                 {settings.storeName}
@@ -254,6 +254,7 @@ export function Navbar() {
                 </div>
               </div>
             )}
+
           </aside>
         </div>
       )}

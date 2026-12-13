@@ -13,8 +13,17 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  collection as liteCollection,
+  doc as liteDoc,
+  getDoc as liteGetDoc,
+  getDocs as liteGetDocs,
+  limit as liteLimit,
+  query as liteQuery,
+  where as liteWhere,
+} from 'firebase/firestore/lite';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, handleFirestoreError, OperationType, storage } from '../firebase';
+import { auth, db, handleFirestoreError, liteDb, OperationType, storage } from '../firebase';
 import {
   AdminMember,
   AdminRole,
@@ -71,7 +80,7 @@ export function normalizePhone(phone: string): string {
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   storeName: 'دار التجارة',
-  tagline: 'وجهتك المتكاملة للمنتجات العصرية في مصر',
+  tagline: 'وجهتك المتكاملة للملابس العصرية في مصر',
   logoText: 'دار التجارة',
   logoUrl: '',
   primaryColor: '#0F172A',
@@ -140,46 +149,51 @@ export async function createNotification(
 }
 
 // Ensure signed-in user record + bootstrapped owner_admin registration
-export async function syncSignedInUserAndAdmin(): Promise<AdminMember | null> {
+export async function syncSignedInUserAndAdmin(
+  serverVerifiedRole?: string
+): Promise<AdminMember | null> {
   const user = auth.currentUser;
   if (!user) return null;
 
-  const userPath = `users/${user.uid}`;
-  try {
-    const userRef = doc(db, 'users', user.uid);
-    const userSnap = await getDoc(userRef);
-    if (!userSnap.exists()) {
-      await setDoc(userRef, {
-        uid: user.uid,
-        email: user.email || '',
-        displayName: user.displayName || user.email?.split('@')[0] || 'مستخدم',
-        photoURL: user.photoURL || '',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(userRef, {
-        displayName: user.displayName || userSnap.data().displayName || '',
-        photoURL: user.photoURL || '',
-        updatedAt: serverTimestamp(),
-      });
+  const tokenResult = await user.getIdTokenResult().catch(() => null);
+  const isClaimAdmin =
+    tokenResult?.claims.admin === true || tokenResult?.claims.role === 'owner_admin';
+  const isServerOwner = serverVerifiedRole === 'owner_admin';
+
+  // Fast non-blocking user profile sync
+  (async () => {
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const userSnap = await liteGetDoc(liteDoc(liteDb, 'users', user.uid)).catch(() => null);
+      if (!userSnap || !userSnap.exists()) {
+        await setDoc(userRef, {
+          uid: user.uid,
+          email: user.email || '',
+          displayName: user.displayName || user.email?.split('@')[0] || 'مستخدم',
+          photoURL: user.photoURL || '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(userRef, {
+          displayName: user.displayName || userSnap.data().displayName || '',
+          photoURL: user.photoURL || '',
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      console.warn('User profile sync note:', error);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
-  }
+  })();
 
   const adminRef = doc(db, 'admins', user.uid);
   try {
-    const adminSnap = await getDoc(adminRef);
-    if (adminSnap.exists()) {
-      return adminSnap.data() as AdminMember;
+    const liteAdminSnap = await liteGetDoc(liteDoc(liteDb, 'admins', user.uid)).catch(() => null);
+    if (liteAdminSnap && liteAdminSnap.exists()) {
+      return liteAdminSnap.data() as AdminMember;
     }
 
-    const tokenResult = await user.getIdTokenResult();
-    const isClaimAdmin =
-      tokenResult.claims.admin === true || tokenResult.claims.role === 'owner_admin';
-
-    if (isClaimAdmin) {
+    if (isClaimAdmin || isServerOwner) {
       const ownerDoc: AdminMember = {
         uid: user.uid,
         email: user.email || '',
@@ -190,24 +204,452 @@ export async function syncSignedInUserAndAdmin(): Promise<AdminMember | null> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      await setDoc(adminRef, ownerDoc);
+      setDoc(adminRef, ownerDoc).catch((err) => console.warn('Admin doc bootstrap note:', err));
       return ownerDoc;
     }
 
-    // Check if owner pre-registered this staff email via pending invite doc (admins/invite_<sanitizedEmail>)
-    if (user.email && user.emailVerified) {
-      const inviteKey = sanitizeDocId(`invite_${user.email.toLowerCase()}`);
-      const inviteSnap = await getDoc(doc(db, 'admins', inviteKey)).catch(() => null);
-      if (inviteSnap && inviteSnap.exists()) {
-        // Note: only an owner_admin can create /admins/{uid}; here we return null unless already bound
-        return null;
-      }
+    const adminSnap = await getDoc(adminRef);
+    if (adminSnap.exists()) {
+      return adminSnap.data() as AdminMember;
     }
   } catch (error) {
-    // Non-staff users cannot read/list other admins; reading own admins/{uid} returns null/not-found
     console.warn('Admin lookup note:', error);
+    if (isClaimAdmin || isServerOwner) {
+      return {
+        uid: user.uid,
+        email: user.email || '',
+        displayName: user.displayName || 'المدير الرئيسي',
+        role: 'owner_admin',
+        permissions: SYSTEM_PERMISSIONS.map((p) => p.key),
+        active: true,
+      };
+    }
   }
   return null;
+}
+
+export const LEGACY_NON_APPAREL_CATEGORY_IDS = [
+  'cat_apparel',
+  'cat_electronics',
+  'cat_phones',
+  'cat_bags',
+  'cat_home',
+  'cat_care',
+];
+
+export const LEGACY_NON_APPAREL_PRODUCT_IDS = [
+  'prod_anc_headphones_02',
+  'prod_leather_bag_03',
+  'prod_coffee_kettle_04',
+  'prod_pending_sample_05',
+];
+
+const APPAREL_CATEGORIES_SEED: Omit<Category, 'createdAt' | 'updatedAt'>[] = [
+  {
+    id: 'cat_tshirts',
+    name: 'تيشيرتات وبولو',
+    nameEn: 'T-Shirts & Polos',
+    slug: 'tshirts',
+    description: 'تيشيرتات قطن مصري، أوفر سايز، وبولو يومي',
+    parentId: '',
+    iconName: 'Shirt',
+    imageUrl: '/src/assets/images/product_cotton_tshirt_1796748902957.jpg',
+    sortOrder: 1,
+    active: true,
+  },
+  {
+    id: 'cat_hoodies',
+    name: 'هوديز وسويت شيرت',
+    nameEn: 'Hoodies & Sweatshirts',
+    slug: 'hoodies',
+    description: 'هوديز قطن ثقيل مبطن وسويت شيرت عصري',
+    parentId: '',
+    iconName: 'Shirt',
+    imageUrl: '/src/assets/images/product_hoodie_apparel_1797084653503.jpg',
+    sortOrder: 2,
+    active: true,
+  },
+  {
+    id: 'cat_shirts',
+    name: 'قمصان كاجوال وكلاسيك',
+    nameEn: 'Shirts & Overshirts',
+    slug: 'shirts',
+    description: 'قمصان كتان وقطن بأكمام طويلة وقصيرة',
+    parentId: '',
+    iconName: 'Shirt',
+    imageUrl: '/src/assets/images/product_linen_shirt_1797084652826.jpg',
+    sortOrder: 3,
+    active: true,
+  },
+  {
+    id: 'cat_pants',
+    name: 'بناطيل وتشينو',
+    nameEn: 'Trousers & Chino',
+    slug: 'trousers',
+    description: 'بناطيل كارجو، تشينو، وجينز بقصات مريحة',
+    parentId: '',
+    iconName: 'Tag',
+    imageUrl: '/src/assets/images/product_cargo_trousers_1797084652560.jpg',
+    sortOrder: 4,
+    active: true,
+  },
+  {
+    id: 'cat_jackets',
+    name: 'جاكيتات ومعاطف',
+    nameEn: 'Jackets & Outerwear',
+    slug: 'jackets',
+    description: 'جاكيتات بومبر وأوفرشيرت شتوي وخريفي',
+    parentId: '',
+    iconName: 'Tag',
+    imageUrl: '/src/assets/images/product_jacket_apparel_1797084665394.jpg',
+    sortOrder: 5,
+    active: true,
+  },
+  {
+    id: 'cat_sportswear',
+    name: 'ملابس رياضية وكاجوال',
+    nameEn: 'Activewear & Loungewear',
+    slug: 'activewear',
+    description: 'أطقم رياضية قطنية ومريحة للحركة اليومية',
+    parentId: '',
+    iconName: 'Tag',
+    imageUrl: '/src/assets/images/product_cotton_tshirt_1796748902957.jpg',
+    sortOrder: 6,
+    active: true,
+  },
+];
+
+function buildApparelCatalogWrites(batch: ReturnType<typeof writeBatch>, actorUid: string) {
+  for (const c of APPAREL_CATEGORIES_SEED) {
+    const { id, ...rest } = c;
+    batch.set(doc(db, 'categories', id), {
+      ...rest,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(doc(db, 'banners', 'banner_hero_main'), {
+    title: 'تشكيلة ملابس الموسم — خامات قطنية فاخرة وتصاميم عصرية',
+    subtitle:
+      'تسوق أحدث التيشيرتات القطنية، الهوديز، القمصان، البناطيل والجاكيتات مع شحن سريع لجميع محافظات مصر والدفع عند الاستلام.',
+    ctaText: 'تسوق الملابس',
+    ctaLink: '/category/all',
+    imageUrl: '/src/assets/images/hero_apparel_fashion_1797084652256.jpg',
+    placement: 'hero',
+    sortOrder: 1,
+    active: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // 1. Cotton Oversized Tee
+  batch.set(doc(db, 'products', 'prod_cotton_tee_01'), {
+    name: 'تيشيرت قطن مصري أوفر سايز فاخر',
+    nameEn: 'Heavyweight Organic Cotton Oversized Tee',
+    slug: 'heavyweight-cotton-oversized-tee',
+    shortDescription: 'قطن مصري 100% بوزن 240 جرام وتصميم مريح يناسب الاستخدام اليومي.',
+    description:
+      'تيشيرت مصنوع من أجود أنواع القطن المصري الممشط بوزن ثقيل 240 GSM يحافظ على شكله بعد الغسيل، مع ياقة مقواة وخياطة مزدوجة لمتانة تدوم طويلاً.',
+    images: ['/src/assets/images/product_cotton_tshirt_1796748902957.jpg'],
+    videoUrl: '',
+    originalPrice: 650,
+    salePrice: 490,
+    discountPercent: 25,
+    categoryId: 'cat_tshirts',
+    subCategoryId: '',
+    stock: 48,
+    sku: 'TEE-EG-240',
+    hasVariants: true,
+    colors: ['زيتوني داكن', 'أسود فحمي', 'أبيض عاجي'],
+    sizes: ['M', 'L', 'XL', 'XXL'],
+    specs: [
+      { label: 'الخامة', value: 'قطن مصري 100% ممشط' },
+      { label: 'الوزن', value: '240 جرام / م²' },
+      { label: 'القصة', value: 'Relaxed Oversized' },
+    ],
+    relatedProductIds: ['prod_hoodie_fleece_02', 'prod_cargo_pants_04'],
+    status: 'published',
+    featured: true,
+    bestSeller: true,
+    isNew: true,
+    salesCount: 42,
+    ratingAvg: 4.9,
+    reviewCount: 1,
+    rejectionReason: '',
+    pendingRevisionId: '',
+    createdBy: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    publishedAt: serverTimestamp(),
+  });
+
+  const teeVariants = [
+    { id: 'var_tee_olive_m', color: 'زيتوني داكن', size: 'M', sku: 'TEE-OLV-M', price: 490, orig: 650, stock: 12 },
+    { id: 'var_tee_olive_l', color: 'زيتوني داكن', size: 'L', sku: 'TEE-OLV-L', price: 490, orig: 650, stock: 16 },
+    { id: 'var_tee_black_l', color: 'أسود فحمي', size: 'L', sku: 'TEE-BLK-L', price: 490, orig: 650, stock: 10 },
+    { id: 'var_tee_ivory_xl', color: 'أبيض عاجي', size: 'XL', sku: 'TEE-IVR-XL', price: 510, orig: 650, stock: 10 },
+  ];
+  for (const v of teeVariants) {
+    batch.set(doc(db, 'productVariants', v.id), {
+      productId: 'prod_cotton_tee_01',
+      sku: v.sku,
+      color: v.color,
+      size: v.size,
+      originalPrice: v.orig,
+      salePrice: v.price,
+      stock: v.stock,
+      active: true,
+      isPublished: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // 2. Heavyweight Hoodie
+  batch.set(doc(db, 'products', 'prod_hoodie_fleece_02'), {
+    name: 'هودي قطن ثقيل مبطن فليس فاخر',
+    nameEn: 'Heavyweight Brushed Fleece Hoodie',
+    slug: 'heavyweight-brushed-fleece-hoodie',
+    shortDescription: 'قطن ميلتون 400 جرام مبطن من الداخل لراحة ودفء فائق في الأجواء الباردة.',
+    description:
+      'هودي بتصميم عصري من نسيج الميلتون القطني الكثيف المعالج ضد الوبر، مزود بقبعة مزدوجة الطبقة وجيب أمامي واسع وأساور مضلعة متينة.',
+    images: ['/src/assets/images/product_hoodie_apparel_1797084653503.jpg'],
+    videoUrl: '',
+    originalPrice: 1150,
+    salePrice: 890,
+    discountPercent: 23,
+    categoryId: 'cat_hoodies',
+    subCategoryId: '',
+    stock: 30,
+    sku: 'HD-MIL-400',
+    hasVariants: true,
+    colors: ['أسود فحمي', 'رمادي فاتح', 'زيتوني'],
+    sizes: ['M', 'L', 'XL', 'XXL'],
+    specs: [
+      { label: 'الخامة', value: 'قطن ميلتون مبطن 85% قطن' },
+      { label: 'الوزن', value: '400 جرام / م²' },
+      { label: 'القصة', value: 'Relaxed Street Fit' },
+    ],
+    relatedProductIds: ['prod_cotton_tee_01', 'prod_cargo_pants_04'],
+    status: 'published',
+    featured: true,
+    bestSeller: true,
+    isNew: true,
+    salesCount: 31,
+    ratingAvg: 4.9,
+    reviewCount: 1,
+    rejectionReason: '',
+    pendingRevisionId: '',
+    createdBy: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    publishedAt: serverTimestamp(),
+  });
+  const hoodieVariants = [
+    { id: 'var_hoodie_blk_m', color: 'أسود فحمي', size: 'M', sku: 'HD-BLK-M', price: 890, orig: 1150, stock: 10 },
+    { id: 'var_hoodie_blk_l', color: 'أسود فحمي', size: 'L', sku: 'HD-BLK-L', price: 890, orig: 1150, stock: 12 },
+    { id: 'var_hoodie_blk_xl', color: 'أسود فحمي', size: 'XL', sku: 'HD-BLK-XL', price: 890, orig: 1150, stock: 8 },
+  ];
+  for (const v of hoodieVariants) {
+    batch.set(doc(db, 'productVariants', v.id), {
+      productId: 'prod_hoodie_fleece_02',
+      sku: v.sku,
+      color: v.color,
+      size: v.size,
+      originalPrice: v.orig,
+      salePrice: v.price,
+      stock: v.stock,
+      active: true,
+      isPublished: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // 3. Cotton-Linen Shirt
+  batch.set(doc(db, 'products', 'prod_linen_shirt_03'), {
+    name: 'قميص كتان وقطن مصري بأكمام طويلة',
+    nameEn: 'Egyptian Cotton-Linen Casual Shirt',
+    slug: 'egyptian-cotton-linen-casual-shirt',
+    shortDescription: 'نسيج كتان مع قطن مصري ناعم بياقة بوتون داون مناسبة للإطلالات اليومية والعمل.',
+    description:
+      'قميص كاجوال أنيق يجمع بين خفة الكتان الطبيعي ونعومة القطن المصري، يتميز بتهوية ممتازة وقصة منتظمة تمنحك مظهراً مرتباً طوال اليوم.',
+    images: ['/src/assets/images/product_linen_shirt_1797084652826.jpg'],
+    videoUrl: '',
+    originalPrice: 980,
+    salePrice: 760,
+    discountPercent: 22,
+    categoryId: 'cat_shirts',
+    subCategoryId: '',
+    stock: 24,
+    sku: 'SHT-LIN-03',
+    hasVariants: true,
+    colors: ['بيج رملي', 'أبيض عاجي', 'كحلي'],
+    sizes: ['S', 'M', 'L', 'XL'],
+    specs: [
+      { label: 'الخامة', value: '55% كتان طبيعي + 45% قطن مصري' },
+      { label: 'القصة', value: 'Regular Tailored Fit' },
+    ],
+    relatedProductIds: ['prod_cargo_pants_04', 'prod_cotton_tee_01'],
+    status: 'published',
+    featured: true,
+    bestSeller: false,
+    isNew: true,
+    salesCount: 19,
+    ratingAvg: 5.0,
+    reviewCount: 0,
+    rejectionReason: '',
+    pendingRevisionId: '',
+    createdBy: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    publishedAt: serverTimestamp(),
+  });
+  const shirtVariants = [
+    { id: 'var_shirt_sand_m', color: 'بيج رملي', size: 'M', sku: 'SHT-SND-M', price: 760, orig: 980, stock: 12 },
+    { id: 'var_shirt_sand_l', color: 'بيج رملي', size: 'L', sku: 'SHT-SND-L', price: 760, orig: 980, stock: 12 },
+  ];
+  for (const v of shirtVariants) {
+    batch.set(doc(db, 'productVariants', v.id), {
+      productId: 'prod_linen_shirt_03',
+      sku: v.sku,
+      color: v.color,
+      size: v.size,
+      originalPrice: v.orig,
+      salePrice: v.price,
+      stock: v.stock,
+      active: true,
+      isPublished: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // 4. Tailored Cotton Twill Cargo Trousers
+  batch.set(doc(db, 'products', 'prod_cargo_pants_04'), {
+    name: 'بنطلون كارجو تشينو قطن تويل مريح',
+    nameEn: 'Tailored Cotton Twill Cargo Trousers',
+    slug: 'tailored-cotton-twill-cargo-trousers',
+    shortDescription: 'نسيج جابردين قطني مرن بجيوب جانبية عملية وقصة عصرية أنيقة.',
+    description:
+      'بنطلون عملي مصنوع من قطن التويل المصري المعالج بنسبة ليكرا خفيفة لمرونة الحركة، يجمع بين أناقة التشينو وعملية الكارجو.',
+    images: ['/src/assets/images/product_cargo_trousers_1797084652560.jpg'],
+    videoUrl: '',
+    originalPrice: 1250,
+    salePrice: 950,
+    discountPercent: 24,
+    categoryId: 'cat_pants',
+    subCategoryId: '',
+    stock: 28,
+    sku: 'PNT-CRG-04',
+    hasVariants: true,
+    colors: ['كحلي داكن', 'بيج', 'أسود'],
+    sizes: ['30', '32', '34', '36'],
+    specs: [
+      { label: 'الخامة', value: '98% قطن تويل + 2% إيلاستان' },
+      { label: 'القصة', value: 'Slim Tapered Fit' },
+    ],
+    relatedProductIds: ['prod_linen_shirt_03', 'prod_cotton_tee_01'],
+    status: 'published',
+    featured: false,
+    bestSeller: true,
+    isNew: true,
+    salesCount: 36,
+    ratingAvg: 4.9,
+    reviewCount: 0,
+    rejectionReason: '',
+    pendingRevisionId: '',
+    createdBy: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    publishedAt: serverTimestamp(),
+  });
+  const pantsVariants = [
+    { id: 'var_pants_nvy_32', color: 'كحلي داكن', size: '32', sku: 'PNT-NVY-32', price: 950, orig: 1250, stock: 14 },
+    { id: 'var_pants_nvy_34', color: 'كحلي داكن', size: '34', sku: 'PNT-NVY-34', price: 950, orig: 1250, stock: 14 },
+  ];
+  for (const v of pantsVariants) {
+    batch.set(doc(db, 'productVariants', v.id), {
+      productId: 'prod_cargo_pants_04',
+      sku: v.sku,
+      color: v.color,
+      size: v.size,
+      originalPrice: v.orig,
+      salePrice: v.price,
+      stock: v.stock,
+      active: true,
+      isPublished: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // 5. Pending Review Apparel Jacket (demonstrates mandatory approval gate)
+  batch.set(doc(db, 'products', 'prod_wool_jacket_05'), {
+    name: 'جاكيت بومبر صوف مبطن للموسم (بانتظار الاعتماد)',
+    nameEn: 'Tailored Wool-Blend Bomber Jacket',
+    slug: 'tailored-wool-blend-bomber-jacket',
+    shortDescription: 'جاكيت كاجوال ببطانة ناعمة وسحاب معدني متين مناسب للخريف والشتاء.',
+    description:
+      'قطعة ملابس مضافة قيد المراجعة الإدارية للتأكد من المقاسات والخامة والأسعار قبل الظهور للزوار.',
+    images: ['/src/assets/images/product_jacket_apparel_1797084665394.jpg'],
+    videoUrl: '',
+    originalPrice: 2100,
+    salePrice: 1690,
+    discountPercent: 20,
+    categoryId: 'cat_jackets',
+    subCategoryId: '',
+    stock: 15,
+    sku: 'JKT-WL-05',
+    hasVariants: false,
+    colors: ['زيتوني دافئ'],
+    sizes: ['M', 'L', 'XL'],
+    specs: [{ label: 'الخامة', value: 'صوف مخلوط مبطن' }],
+    relatedProductIds: ['prod_cargo_pants_04'],
+    status: 'pending_review',
+    featured: false,
+    bestSeller: false,
+    isNew: true,
+    salesCount: 0,
+    ratingAvg: 0,
+    reviewCount: 0,
+    rejectionReason: '',
+    pendingRevisionId: '',
+    createdBy: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // Approved initial clothing reviews
+  batch.set(doc(db, 'productReviews', 'rev_initial_1'), {
+    productId: 'prod_cotton_tee_01',
+    customerName: 'كريم محمود',
+    rating: 5,
+    comment: 'خامة القطن ممتازة جداً وثقيلة ومقاسها مضبوط، والتوصيل وصل القاهرة في تاني يوم.',
+    approved: true,
+    verifiedPurchase: true,
+    createdAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'productReviews', 'rev_initial_2'), {
+    productId: 'prod_hoodie_fleece_02',
+    customerName: 'أحمد حسن',
+    rating: 5,
+    comment: 'خامة الهودي تقيلة ودافية جداً والتقفيل ممتاز، المقاس طلع مظبوط تماماً.',
+    approved: true,
+    verifiedPurchase: true,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'notifications', 'notif_welcome_review'), {
+    type: 'product_submitted',
+    title: 'قطعة ملابس بانتظار المراجعة',
+    message: 'يوجد منتج "جاكيت بومبر صوف مبطن" في قائمة المراجعة بانتظار قرار النشر.',
+    targetId: 'prod_wool_jacket_05',
+    targetType: 'product',
+    read: false,
+    createdAt: serverTimestamp(),
+  });
 }
 
 // Seed initial real store setup once (triggered explicitly by Owner Admin)
@@ -240,40 +682,10 @@ export async function initializeStoreIfEmpty(actor: ActorContext): Promise<boole
       batch.set(doc(db, 'permissions', sanitizeDocId(perm.key)), perm);
     }
 
-    // 3. Dynamic Categories
-    const seedCategories: Omit<Category, 'createdAt' | 'updatedAt'>[] = [
-      { id: 'cat_apparel', name: 'الملابس', nameEn: 'Apparel', slug: 'apparel', description: 'تيشيرتات قطنية، هوديز، وأزياء يومية مريحة', parentId: '', iconName: 'Shirt', imageUrl: '/src/assets/images/product_cotton_tshirt_1796748902957.jpg', sortOrder: 1, active: true },
-      { id: 'cat_electronics', name: 'الإلكترونيات', nameEn: 'Electronics', slug: 'electronics', description: 'سماعات، أجهزة ذكية، وإكسسوارات تقنية', parentId: '', iconName: 'Headphones', imageUrl: '/src/assets/images/product_wireless_headphones_1796748903430.jpg', sortOrder: 2, active: true },
-      { id: 'cat_phones', name: 'الهواتف والإكسسوارات', nameEn: 'Phones & Accessories', slug: 'phones', description: 'جرابات، شواحن سريعة، وحوامل هواتف', parentId: '', iconName: 'Smartphone', imageUrl: '', sortOrder: 3, active: true },
-      { id: 'cat_bags', name: 'الأحذية والحقائب', nameEn: 'Shoes & Bags', slug: 'bags', description: 'حقائب ظهر جلدية، حقائب سفر، وأحذية', parentId: '', iconName: 'Briefcase', imageUrl: '/src/assets/images/product_leather_backpack_1796748903604.jpg', sortOrder: 4, active: true },
-      { id: 'cat_home', name: 'مستلزمات المنزل', nameEn: 'Home Essentials', slug: 'home', description: 'أدوات القهوة، ديكور عملي، ومستلزمات المطبخ', parentId: '', iconName: 'Home', imageUrl: '/src/assets/images/product_ceramic_kettle_1796748905064.jpg', sortOrder: 5, active: true },
-      { id: 'cat_care', name: 'العناية الشخصية', nameEn: 'Personal Care', slug: 'personal-care', description: 'منتجات العناية اليومية والجمال', parentId: '', iconName: 'Sparkles', imageUrl: '', sortOrder: 6, active: true },
-    ];
-    for (const c of seedCategories) {
-      const { id, ...rest } = c;
-      batch.set(doc(db, 'categories', id), {
-        ...rest,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    // 4. Banners
-    batch.set(doc(db, 'banners', 'banner_hero_main'), {
-      title: 'تشكيلة الموسم الجديدة — جودة عالية وأسعار مباشرة',
-      subtitle: 'تسوق الملابس القطنية، الإلكترونيات، الحقائب ومستلزمات المنزل مع شحن سريع لجميع محافظات مصر والدفع عند الاستلام.',
-      ctaText: 'تسوق الآن',
-      ctaLink: '/category/all',
-      imageUrl: '/src/assets/images/hero_modern_commerce_1796748902640.jpg',
-      placement: 'hero',
-      sortOrder: 1,
-      active: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    // 3. Promo Banner
     batch.set(doc(db, 'banners', 'banner_promo_shipping'), {
       title: 'شحن مجاني للطلبات فوق 1500 جنيه',
-      subtitle: 'استخدم كود WELCOME10 للحصول على خصم 10% على طلبك الأول.',
+      subtitle: 'استخدم كود WELCOME10 للحصول على خصم 10% على طلبك الأول من الملابس.',
       ctaText: 'استكشف العروض',
       ctaLink: '/category/offers',
       imageUrl: '',
@@ -284,7 +696,7 @@ export async function initializeStoreIfEmpty(actor: ActorContext): Promise<boole
       updatedAt: serverTimestamp(),
     });
 
-    // 5. Egyptian Governorates Shipping Rates
+    // 4. Egyptian Governorates Shipping Rates
     EGYPT_GOVERNORATES_SEED.forEach((gov, idx) => {
       batch.set(doc(db, 'shippingRates', gov.id), {
         governorateName: gov.governorateName,
@@ -298,7 +710,7 @@ export async function initializeStoreIfEmpty(actor: ActorContext): Promise<boole
       });
     });
 
-    // 6. Welcome Coupon
+    // 5. Welcome Coupon
     batch.set(doc(db, 'coupons', 'WELCOME10'), {
       code: 'WELCOME10',
       discountType: 'percent',
@@ -315,281 +727,66 @@ export async function initializeStoreIfEmpty(actor: ActorContext): Promise<boole
       updatedAt: serverTimestamp(),
     });
 
-    // 7. Initial Products (4 published + 1 pending_review for immediate testing of the approval workflow)
-    const prod1Id = 'prod_cotton_tee_01';
-    batch.set(doc(db, 'products', prod1Id), {
-      name: 'تيشيرت قطن مصري أوفر سايز فاخر',
-      nameEn: 'Heavyweight Organic Cotton Oversized Tee',
-      slug: 'heavyweight-cotton-oversized-tee',
-      shortDescription: 'قطن مصري 100% بوزن 240 جرام وتصميم مريح يناسب الاستخدام اليومي.',
-      description: 'تيشيرت مصنوع من أجود أنواع القطن المصري الممشط بوزن ثقيل 240 GSM يحافظ على شكله بعد الغسيل، مع ياقة مقواة وخياطة مزدوجة لمتانة تدوم طويلاً.',
-      images: ['/src/assets/images/product_cotton_tshirt_1796748902957.jpg'],
-      videoUrl: '',
-      originalPrice: 650,
-      salePrice: 490,
-      discountPercent: 25,
-      categoryId: 'cat_apparel',
-      subCategoryId: '',
-      stock: 48,
-      sku: 'TEE-EG-240',
-      hasVariants: true,
-      colors: ['زيتوني داكن', 'أسود فحمي', 'أبيض عاجي'],
-      sizes: ['M', 'L', 'XL', 'XXL'],
-      specs: [
-        { label: 'الخامة', value: 'قطن مصري 100% ممشط' },
-        { label: 'الوزن', value: '240 جرام / م²' },
-        { label: 'القصة', value: 'Relaxed Oversized' },
-      ],
-      relatedProductIds: ['prod_leather_bag_03', 'prod_anc_headphones_02'],
-      status: 'published',
-      featured: true,
-      bestSeller: true,
-      isNew: true,
-      salesCount: 42,
-      ratingAvg: 4.9,
-      reviewCount: 2,
-      rejectionReason: '',
-      pendingRevisionId: '',
-      createdBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      publishedAt: serverTimestamp(),
-    });
-
-    // Variants for prod1
-    const teeVariants = [
-      { id: 'var_tee_olive_m', color: 'زيتوني داكن', size: 'M', sku: 'TEE-OLV-M', price: 490, orig: 650, stock: 12 },
-      { id: 'var_tee_olive_l', color: 'زيتوني داكن', size: 'L', sku: 'TEE-OLV-L', price: 490, orig: 650, stock: 16 },
-      { id: 'var_tee_black_l', color: 'أسود فحمي', size: 'L', sku: 'TEE-BLK-L', price: 490, orig: 650, stock: 10 },
-      { id: 'var_tee_ivory_xl', color: 'أبيض عاجي', size: 'XL', sku: 'TEE-IVR-XL', price: 510, orig: 650, stock: 10 },
-    ];
-    for (const v of teeVariants) {
-      batch.set(doc(db, 'productVariants', v.id), {
-        productId: prod1Id,
-        sku: v.sku,
-        color: v.color,
-        size: v.size,
-        originalPrice: v.orig,
-        salePrice: v.price,
-        stock: v.stock,
-        active: true,
-        isPublished: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    batch.set(doc(db, 'products', 'prod_anc_headphones_02'), {
-      name: 'سماعة رأس لاسلكية بعزل ضوضاء احترافي',
-      nameEn: 'Studio ANC Wireless Headphones',
-      slug: 'studio-anc-wireless-headphones',
-      shortDescription: 'بطارية تدوم 45 ساعة، عزل ضوضاء نشط، ومفصلات ألمنيوم متينة.',
-      description: 'تجربة صوتية نقية بفضل مشغلات 40 ملم وتقنية العزل النشط للضوضاء، مع وسائد ميموري فوم مريحة لساعات العمل والسفر الطويلة.',
-      images: ['/src/assets/images/product_wireless_headphones_1796748903430.jpg'],
-      videoUrl: '',
-      originalPrice: 3200,
-      salePrice: 2590,
-      discountPercent: 19,
-      categoryId: 'cat_electronics',
-      subCategoryId: '',
-      stock: 18,
-      sku: 'AUD-ANC-900',
-      hasVariants: true,
-      colors: ['رمادي معدني', 'أسود مطفي'],
-      sizes: ['قياسي'],
-      specs: [
-        { label: 'الاتصال', value: 'Bluetooth 5.3 + USB-C' },
-        { label: 'عمر البطارية', value: 'حتى 45 ساعة' },
-        { label: 'الضمان', value: 'سنة استبدال' },
-      ],
-      relatedProductIds: ['prod_leather_bag_03', 'prod_cotton_tee_01'],
-      status: 'published',
-      featured: true,
-      bestSeller: true,
-      isNew: false,
-      salesCount: 29,
-      ratingAvg: 4.8,
-      reviewCount: 1,
-      rejectionReason: '',
-      pendingRevisionId: '',
-      createdBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      publishedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'productVariants', 'var_anc_gray'), {
-      productId: 'prod_anc_headphones_02',
-      sku: 'AUD-ANC-GRY',
-      color: 'رمادي معدني',
-      size: 'قياسي',
-      originalPrice: 3200,
-      salePrice: 2590,
-      stock: 10,
-      active: true,
-      isPublished: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'productVariants', 'var_anc_black'), {
-      productId: 'prod_anc_headphones_02',
-      sku: 'AUD-ANC-BLK',
-      color: 'أسود مطفي',
-      size: 'قياسي',
-      originalPrice: 3200,
-      salePrice: 2590,
-      stock: 8,
-      active: true,
-      isPublished: true,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'products', 'prod_leather_bag_03'), {
-      name: 'حقيبة ظهر جلد طبيعي للعمل واللاب توب',
-      nameEn: 'Full-Grain Leather Commuter Backpack',
-      slug: 'full-grain-leather-commuter-backpack',
-      shortDescription: 'جلد طبيعي فاخر مع جيب مبطن للاب توب حتى 16 بوصة وسحابات معدنية.',
-      description: 'حقيبة ظهر يومية مصممة باحترافية من الجلد الطبيعي المعالج، تتسع لأجهزة اللاب توب والمستلزمات المكتبية مع أحزمة كتف مبطنة.',
-      images: ['/src/assets/images/product_leather_backpack_1796748903604.jpg'],
-      videoUrl: '',
-      originalPrice: 2400,
-      salePrice: 1890,
-      discountPercent: 21,
-      categoryId: 'cat_bags',
-      subCategoryId: '',
-      stock: 14,
-      sku: 'BAG-LTH-16',
-      hasVariants: false,
-      colors: ['جملي كلاسيكي'],
-      sizes: ['16 بوصة'],
-      specs: [
-        { label: 'الخامة', value: 'جلد طبيعي معالج' },
-        { label: 'السعة', value: 'لابتوب حتى 16 بوصة' },
-      ],
-      relatedProductIds: ['prod_anc_headphones_02', 'prod_cotton_tee_01'],
-      status: 'published',
-      featured: true,
-      bestSeller: false,
-      isNew: true,
-      salesCount: 17,
-      ratingAvg: 5.0,
-      reviewCount: 1,
-      rejectionReason: '',
-      pendingRevisionId: '',
-      createdBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      publishedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'products', 'prod_coffee_kettle_04'), {
-      name: 'غلاية قهوة كهربائية بتحكم حراري مع مقطر سيراميك',
-      nameEn: 'Gooseneck Kettle & Ceramic Pour-Over Set',
-      slug: 'gooseneck-kettle-ceramic-set',
-      shortDescription: 'فوهة دقيقة لتحضير القهوة المختصة مع شاشة حرارة رقمية.',
-      description: 'طقم تحضير القهوة المختصة يتضمن غلاية ستانلس ستيل مطلية بالأسود المطفي بتحكم دقيق في درجة الحرارة مع مقطر وإبريق سيراميك يدوي.',
-      images: ['/src/assets/images/product_ceramic_kettle_1796748905064.jpg'],
-      videoUrl: '',
-      originalPrice: 2150,
-      salePrice: 1750,
-      discountPercent: 19,
-      categoryId: 'cat_home',
-      subCategoryId: '',
-      stock: 22,
-      sku: 'HOM-KTL-04',
-      hasVariants: false,
-      colors: ['أسود مطفي'],
-      sizes: ['800 مل'],
-      specs: [
-        { label: 'السعة', value: '800 مل' },
-        { label: 'القدرة', value: '1200 واط — تسخين سريع' },
-      ],
-      relatedProductIds: ['prod_leather_bag_03'],
-      status: 'published',
-      featured: false,
-      bestSeller: true,
-      isNew: true,
-      salesCount: 34,
-      ratingAvg: 4.9,
-      reviewCount: 1,
-      rejectionReason: '',
-      pendingRevisionId: '',
-      createdBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      publishedAt: serverTimestamp(),
-    });
-
-    // 1 Pending Review product to showcase mandatory approval gate
-    batch.set(doc(db, 'products', 'prod_pending_sample_05'), {
-      name: 'شاحن جداري سريع GaN بقوة 65 واط (بانتظار الاعتماد)',
-      nameEn: '65W GaN Fast Charger',
-      slug: '65w-gan-fast-charger',
-      shortDescription: 'شاحن ثلاثي المنافذ بتقنية GaN يدعم الهواتف وأجهزة اللابتوب.',
-      description: 'منتج مضاف قيد المراجعة الإدارية للتأكد من المواصفات والأسعار قبل الظهور للزوار.',
-      images: ['/src/assets/images/product_wireless_headphones_1796748903430.jpg'],
-      videoUrl: '',
-      originalPrice: 950,
-      salePrice: 790,
-      discountPercent: 17,
-      categoryId: 'cat_phones',
-      subCategoryId: '',
-      stock: 30,
-      sku: 'CHG-GAN-65',
-      hasVariants: false,
-      colors: ['أسود'],
-      sizes: ['قياسي'],
-      specs: [{ label: 'القدرة', value: '65 واط PD' }],
-      relatedProductIds: [],
-      status: 'pending_review',
-      featured: false,
-      bestSeller: false,
-      isNew: true,
-      salesCount: 0,
-      ratingAvg: 0,
-      reviewCount: 0,
-      rejectionReason: '',
-      pendingRevisionId: '',
-      createdBy: actor.uid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    // Approved initial reviews
-    batch.set(doc(db, 'productReviews', 'rev_initial_1'), {
-      productId: prod1Id,
-      customerName: 'كريم محمود',
-      rating: 5,
-      comment: 'خامة القطن ممتازة جداً وثقيلة ومقاسها مضبوط، والتوصيل وصل القاهرة في تاني يوم.',
-      approved: true,
-      verifiedPurchase: true,
-      createdAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'productReviews', 'rev_initial_2'), {
-      productId: 'prod_anc_headphones_02',
-      customerName: 'سارة علي',
-      rating: 5,
-      comment: 'عزل الصوت ممتاز في المواصلات والشغل والبطارية بتكمل الأسبوع.',
-      approved: true,
-      verifiedPurchase: true,
-      createdAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', 'notif_welcome_review'), {
-      type: 'product_submitted',
-      title: 'منتج بانتظار المراجعة',
-      message: 'يوجد منتج "شاحن جداري سريع GaN" في قائمة المراجعة بانتظار قرار النشر.',
-      targetId: 'prod_pending_sample_05',
-      targetType: 'product',
-      read: false,
-      createdAt: serverTimestamp(),
-    });
+    // 6. Apparel-Only Categories, Hero Banner, Products, Variants & Reviews
+    buildApparelCatalogWrites(batch, actor.uid);
 
     await batch.commit();
-    await writeAuditLog(actor, 'INITIALIZE_STORE', 'storeSettings', 'main', 'تهيئة إعدادات المتجر والأقسام والمحافظات والمنتجات الأولية');
+    await writeAuditLog(
+      actor,
+      'INITIALIZE_STORE',
+      'storeSettings',
+      'main',
+      'تهيئة متجر الملابس والأقسام والمحافظات والقطع الأولية'
+    );
     return true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
+  }
+}
+
+// One-time migration for stores previously initialized with general merchandise categories/products
+export async function migrateStoreToApparelOnly(actor: ActorContext): Promise<boolean> {
+  try {
+    const existingCats = await getDocs(query(collection(db, 'categories'), limit(50)));
+    const catIds = new Set(existingCats.docs.map((d) => d.id));
+    const hasLegacyCategories = LEGACY_NON_APPAREL_CATEGORY_IDS.some((id) => catIds.has(id));
+
+    if (!hasLegacyCategories) {
+      return false;
+    }
+
+    const batch = writeBatch(db);
+    for (const legacyCatId of LEGACY_NON_APPAREL_CATEGORY_IDS) {
+      batch.delete(doc(db, 'categories', legacyCatId));
+    }
+    for (const legacyProdId of LEGACY_NON_APPAREL_PRODUCT_IDS) {
+      batch.delete(doc(db, 'products', legacyProdId));
+    }
+    batch.delete(doc(db, 'productVariants', 'var_anc_gray'));
+    batch.delete(doc(db, 'productVariants', 'var_anc_black'));
+
+    batch.set(
+      doc(db, 'storeSettings', 'main'),
+      {
+        ...DEFAULT_STORE_SETTINGS,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    buildApparelCatalogWrites(batch, actor.uid);
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      'MIGRATE_APPAREL_ONLY',
+      'storeSettings',
+      'main',
+      'تحويل أقسام ومنتجات المتجر إلى ملابس فقط'
+    );
+    return true;
+  } catch (error) {
+    console.warn('Apparel migration note:', error);
+    return false;
   }
 }
 
@@ -597,27 +794,370 @@ export async function initializeStoreIfEmpty(actor: ActorContext): Promise<boole
 // Read Operations (Storefront & Admin)
 // =========================================================
 
+function isOfflineOrUnavailableError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code || '') : '';
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('network') ||
+    msg.includes('http error has no status')
+  );
+}
+
+export interface StorefrontPublicBundle {
+  settings: StoreSettings;
+  categories: Category[];
+  banners: Banner[];
+  products: Product[];
+  shippingRates: ShippingRate[];
+  reviews: ProductReview[];
+}
+
+const APPAREL_PUBLISHED_FALLBACK_PRODUCTS: Product[] = [
+  {
+    id: 'prod_cotton_tee_01',
+    name: 'تيشيرت قطن مصري أوفر سايز فاخر',
+    nameEn: 'Heavyweight Organic Cotton Oversized Tee',
+    slug: 'heavyweight-cotton-oversized-tee',
+    shortDescription: 'قطن مصري 100% بوزن 240 جرام وتصميم مريح يناسب الاستخدام اليومي.',
+    description:
+      'تيشيرت مصنوع من أجود أنواع القطن المصري الممشط بوزن ثقيل 240 GSM يحافظ على شكله بعد الغسيل، مع ياقة مقواة وخياطة مزدوجة لمتانة تدوم طويلاً.',
+    images: ['/src/assets/images/product_cotton_tshirt_1796748902957.jpg'],
+    videoUrl: '',
+    originalPrice: 650,
+    salePrice: 490,
+    discountPercent: 25,
+    categoryId: 'cat_tshirts',
+    subCategoryId: '',
+    stock: 48,
+    sku: 'TEE-EG-240',
+    hasVariants: true,
+    colors: ['زيتوني داكن', 'أسود فحمي', 'أبيض عاجي'],
+    sizes: ['M', 'L', 'XL', 'XXL'],
+    specs: [
+      { label: 'الخامة', value: 'قطن مصري 100% ممشط' },
+      { label: 'الوزن', value: '240 جرام / م²' },
+      { label: 'القصة', value: 'Relaxed Oversized' },
+    ],
+    relatedProductIds: ['prod_hoodie_fleece_02', 'prod_cargo_pants_04'],
+    status: 'published',
+    featured: true,
+    bestSeller: true,
+    isNew: true,
+    salesCount: 42,
+    ratingAvg: 4.9,
+    reviewCount: 1,
+    createdBy: 'system',
+  },
+  {
+    id: 'prod_hoodie_fleece_02',
+    name: 'هودي قطن ثقيل مبطن فليس فاخر',
+    nameEn: 'Heavyweight Brushed Fleece Hoodie',
+    slug: 'heavyweight-brushed-fleece-hoodie',
+    shortDescription: 'قطن ميلتون 400 جرام مبطن من الداخل لراحة ودفء فائق في الأجواء الباردة.',
+    description:
+      'هودي بتصميم عصري من نسيج الميلتون القطني الكثيف المعالج ضد الوبر، مزود بقبعة مزدوجة الطبقة وجيب أمامي واسع وأساور مضلعة متينة.',
+    images: ['/src/assets/images/product_hoodie_apparel_1797084653503.jpg'],
+    videoUrl: '',
+    originalPrice: 1150,
+    salePrice: 890,
+    discountPercent: 23,
+    categoryId: 'cat_hoodies',
+    subCategoryId: '',
+    stock: 30,
+    sku: 'HD-MIL-400',
+    hasVariants: true,
+    colors: ['أسود فحمي', 'رمادي فاتح', 'زيتوني'],
+    sizes: ['M', 'L', 'XL', 'XXL'],
+    specs: [
+      { label: 'الخامة', value: 'قطن ميلتون مبطن 85% قطن' },
+      { label: 'الوزن', value: '400 جرام / م²' },
+      { label: 'القصة', value: 'Relaxed Street Fit' },
+    ],
+    relatedProductIds: ['prod_cotton_tee_01', 'prod_cargo_pants_04'],
+    status: 'published',
+    featured: true,
+    bestSeller: true,
+    isNew: true,
+    salesCount: 31,
+    ratingAvg: 4.9,
+    reviewCount: 1,
+    createdBy: 'system',
+  },
+  {
+    id: 'prod_linen_shirt_03',
+    name: 'قميص كتان وقطن مصري بأكمام طويلة',
+    nameEn: 'Egyptian Cotton-Linen Casual Shirt',
+    slug: 'egyptian-cotton-linen-casual-shirt',
+    shortDescription: 'نسيج كتان مع قطن مصري ناعم بياقة بوتون داون مناسبة للإطلالات اليومية والعمل.',
+    description:
+      'قميص كاجوال أنيق يجمع بين خفة الكتان الطبيعي ونعومة القطن المصري، يتميز بتهوية ممتازة وقصة منتظمة تمنحك مظهراً مرتباً طوال اليوم.',
+    images: ['/src/assets/images/product_linen_shirt_1797084652826.jpg'],
+    videoUrl: '',
+    originalPrice: 980,
+    salePrice: 760,
+    discountPercent: 22,
+    categoryId: 'cat_shirts',
+    subCategoryId: '',
+    stock: 24,
+    sku: 'SHT-LIN-03',
+    hasVariants: true,
+    colors: ['بيج رملي', 'أبيض عاجي', 'كحلي'],
+    sizes: ['S', 'M', 'L', 'XL'],
+    specs: [
+      { label: 'الخامة', value: '55% كتان طبيعي + 45% قطن مصري' },
+      { label: 'القصة', value: 'Regular Tailored Fit' },
+    ],
+    relatedProductIds: ['prod_cargo_pants_04', 'prod_cotton_tee_01'],
+    status: 'published',
+    featured: true,
+    bestSeller: false,
+    isNew: true,
+    salesCount: 19,
+    ratingAvg: 5.0,
+    reviewCount: 0,
+    createdBy: 'system',
+  },
+  {
+    id: 'prod_cargo_pants_04',
+    name: 'بنطلون كارجو تشينو قطن تويل مريح',
+    nameEn: 'Tailored Cotton Twill Cargo Trousers',
+    slug: 'tailored-cotton-twill-cargo-trousers',
+    shortDescription: 'نسيج جابردين قطني مرن بجيوب جانبية عملية وقصة عصرية أنيقة.',
+    description:
+      'بنطلون عملي مصنوع من قطن التويل المصري المعالج بنسبة ليكرا خفيفة لمرونة الحركة، يجمع بين أناقة التشينو وعملية الكارجو.',
+    images: ['/src/assets/images/product_cargo_trousers_1797084652560.jpg'],
+    videoUrl: '',
+    originalPrice: 1250,
+    salePrice: 950,
+    discountPercent: 24,
+    categoryId: 'cat_pants',
+    subCategoryId: '',
+    stock: 28,
+    sku: 'PNT-CRG-04',
+    hasVariants: true,
+    colors: ['كحلي داكن', 'بيج', 'أسود'],
+    sizes: ['30', '32', '34', '36'],
+    specs: [
+      { label: 'الخامة', value: '98% قطن تويل + 2% إيلاستان' },
+      { label: 'القصة', value: 'Slim Tapered Fit' },
+    ],
+    relatedProductIds: ['prod_linen_shirt_03', 'prod_cotton_tee_01'],
+    status: 'published',
+    featured: false,
+    bestSeller: true,
+    isNew: true,
+    salesCount: 36,
+    ratingAvg: 4.9,
+    reviewCount: 0,
+    createdBy: 'system',
+  },
+];
+
+const APPAREL_VARIANTS_FALLBACK: Record<string, ProductVariant[]> = {
+  prod_hoodie_fleece_02: [
+    { id: 'var_hoodie_blk_m', productId: 'prod_hoodie_fleece_02', color: 'أسود فحمي', size: 'M', sku: 'HD-BLK-M', salePrice: 890, originalPrice: 1150, stock: 10, active: true, isPublished: true },
+    { id: 'var_hoodie_blk_l', productId: 'prod_hoodie_fleece_02', color: 'أسود فحمي', size: 'L', sku: 'HD-BLK-L', salePrice: 890, originalPrice: 1150, stock: 12, active: true, isPublished: true },
+    { id: 'var_hoodie_blk_xl', productId: 'prod_hoodie_fleece_02', color: 'أسود فحمي', size: 'XL', sku: 'HD-BLK-XL', salePrice: 890, originalPrice: 1150, stock: 8, active: true, isPublished: true },
+  ],
+  prod_linen_shirt_03: [
+    { id: 'var_shirt_sand_m', productId: 'prod_linen_shirt_03', color: 'بيج رملي', size: 'M', sku: 'SHT-SND-M', salePrice: 760, originalPrice: 980, stock: 12, active: true, isPublished: true },
+    { id: 'var_shirt_sand_l', productId: 'prod_linen_shirt_03', color: 'بيج رملي', size: 'L', sku: 'SHT-SND-L', salePrice: 760, originalPrice: 980, stock: 12, active: true, isPublished: true },
+  ],
+  prod_cargo_pants_04: [
+    { id: 'var_pants_nvy_32', productId: 'prod_cargo_pants_04', color: 'كحلي داكن', size: '32', sku: 'PNT-NVY-32', salePrice: 950, originalPrice: 1250, stock: 14, active: true, isPublished: true },
+    { id: 'var_pants_nvy_34', productId: 'prod_cargo_pants_04', color: 'كحلي داكن', size: '34', sku: 'PNT-NVY-34', salePrice: 950, originalPrice: 1250, stock: 14, active: true, isPublished: true },
+  ],
+};
+
+function normalizeCategoriesForApparel(cats: Category[]): Category[] {
+  const hasLegacy = cats.some((c) => LEGACY_NON_APPAREL_CATEGORY_IDS.includes(c.id));
+  if (!hasLegacy) return cats;
+  const legacySet = new Set(LEGACY_NON_APPAREL_CATEGORY_IDS);
+  const customCats = cats.filter((c) => !legacySet.has(c.id));
+  const merged = new Map<string, Category>();
+  for (const seed of APPAREL_CATEGORIES_SEED) {
+    merged.set(seed.id, seed as Category);
+  }
+  for (const custom of customCats) {
+    merged.set(custom.id, custom);
+  }
+  return Array.from(merged.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+function normalizeProductsForApparel(prods: Product[], forceApparelNormalize: boolean): Product[] {
+  const legacyProdSet = new Set(LEGACY_NON_APPAREL_PRODUCT_IDS);
+  const hasLegacyProds = prods.some((p) => legacyProdSet.has(p.id) || p.categoryId === 'cat_apparel');
+  if (!forceApparelNormalize && !hasLegacyProds) return prods;
+
+  const customProds = prods
+    .filter((p) => !legacyProdSet.has(p.id))
+    .map((p) =>
+      p.id === 'prod_cotton_tee_01'
+        ? {
+            ...p,
+            categoryId: 'cat_tshirts',
+            relatedProductIds: ['prod_hoodie_fleece_02', 'prod_cargo_pants_04'],
+          }
+        : p
+    );
+  const merged = new Map<string, Product>();
+  for (const fallback of APPAREL_PUBLISHED_FALLBACK_PRODUCTS) {
+    merged.set(fallback.id, fallback);
+  }
+  for (const p of customProds) {
+    merged.set(p.id, p);
+  }
+  return Array.from(merged.values());
+}
+
+function normalizeBannersForApparel(banners: Banner[], forceApparelNormalize: boolean): Banner[] {
+  if (!forceApparelNormalize) return banners;
+  return banners.map((b) =>
+    b.id === 'banner_hero_main'
+      ? {
+          ...b,
+          title: 'تشكيلة ملابس الموسم — خامات قطنية فاخرة وتصاميم عصرية',
+          subtitle:
+            'تسوق أحدث التيشيرتات القطنية، الهوديز، القمصان، البناطيل والجاكيتات مع شحن سريع لجميع محافظات مصر والدفع عند الاستلام.',
+          ctaText: 'تسوق الملابس',
+          imageUrl: '/src/assets/images/hero_apparel_fashion_1797084652256.jpg',
+        }
+      : b
+  );
+}
+
+function normalizeReviewsForApparel(reviews: ProductReview[], forceApparelNormalize: boolean): ProductReview[] {
+  if (!forceApparelNormalize) return reviews;
+  return reviews.map((r) =>
+    r.id === 'rev_initial_2' && r.productId === 'prod_anc_headphones_02'
+      ? {
+          ...r,
+          productId: 'prod_hoodie_fleece_02',
+          customerName: 'أحمد حسن',
+          comment: 'خامة الهودي تقيلة ودافية جداً والتقفيل ممتاز، المقاس طلع مظبوط تماماً.',
+        }
+      : r
+  );
+}
+
+export async function fetchStorefrontBundle(): Promise<StorefrontPublicBundle> {
+  if (typeof window !== 'undefined') {
+    try {
+      const resp = await fetch('/api/storefront/public', {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok && resp.type !== 'opaqueredirect') {
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          settings?: StoreSettings | null;
+          categories?: Category[];
+          banners?: Banner[];
+          products?: Product[];
+          shippingRates?: ShippingRate[];
+          reviews?: ProductReview[];
+        };
+        if (data?.ok) {
+          const rawCats = Array.isArray(data.categories) ? data.categories : [];
+          const hasLegacy = rawCats.some((c) => LEGACY_NON_APPAREL_CATEGORY_IDS.includes(c.id));
+          const rawSettings = data.settings
+            ? { ...DEFAULT_STORE_SETTINGS, ...data.settings }
+            : DEFAULT_STORE_SETTINGS;
+          if (
+            hasLegacy ||
+            rawSettings.tagline === 'وجهتك المتكاملة للتسوق الإلكتروني في مصر' ||
+            rawSettings.tagline === 'وجهتك المتكاملة للمنتجات العصرية في مصر'
+          ) {
+            rawSettings.tagline = DEFAULT_STORE_SETTINGS.tagline;
+          }
+          return {
+            settings: rawSettings,
+            categories: normalizeCategoriesForApparel(rawCats),
+            banners: normalizeBannersForApparel(Array.isArray(data.banners) ? data.banners : [], hasLegacy),
+            products: normalizeProductsForApparel(Array.isArray(data.products) ? data.products : [], hasLegacy),
+            shippingRates: Array.isArray(data.shippingRates) ? data.shippingRates : [],
+            reviews: normalizeReviewsForApparel(Array.isArray(data.reviews) ? data.reviews : [], hasLegacy),
+          };
+        }
+      }
+    } catch {
+      // Fall back to Firestore SDK
+    }
+  }
+
+  const [settings, rawCategories, rawBanners, rawProducts, shippingRates, rawReviews] = await Promise.all([
+    fetchStoreSettings(),
+    fetchActiveCategories().catch(() => []),
+    fetchActiveBanners().catch(() => []),
+    fetchPublishedProducts().catch(() => []),
+    fetchActiveShippingRates().catch(() => []),
+    fetchApprovedReviews().catch(() => []),
+  ]);
+
+  const hasLegacy = rawCategories.some((c) => LEGACY_NON_APPAREL_CATEGORY_IDS.includes(c.id));
+  const cleanSettings =
+    hasLegacy ||
+    settings.tagline === 'وجهتك المتكاملة للتسوق الإلكتروني في مصر' ||
+    settings.tagline === 'وجهتك المتكاملة للمنتجات العصرية في مصر'
+      ? { ...settings, tagline: DEFAULT_STORE_SETTINGS.tagline }
+      : settings;
+
+  return {
+    settings: cleanSettings,
+    categories: normalizeCategoriesForApparel(rawCategories),
+    banners: normalizeBannersForApparel(rawBanners, hasLegacy),
+    products: normalizeProductsForApparel(rawProducts, hasLegacy),
+    shippingRates,
+    reviews: normalizeReviewsForApparel(rawReviews, hasLegacy),
+  };
+}
+
 export async function fetchStoreSettings(): Promise<StoreSettings> {
   try {
-    const snap = await getDoc(doc(db, 'storeSettings', 'main'));
-    if (snap.exists()) {
-      return { id: snap.id, ...snap.data() } as StoreSettings;
+    const liteSnap = await liteGetDoc(liteDoc(liteDb, 'storeSettings', 'main'));
+    if (liteSnap.exists()) {
+      return { id: liteSnap.id, ...liteSnap.data() } as StoreSettings;
     }
     return DEFAULT_STORE_SETTINGS;
   } catch {
+    try {
+      const snap = await getDoc(doc(db, 'storeSettings', 'main'));
+      if (snap.exists()) {
+        return { id: snap.id, ...snap.data() } as StoreSettings;
+      }
+    } catch {
+      // return default settings
+    }
     return DEFAULT_STORE_SETTINGS;
   }
 }
 
 export async function fetchActiveCategories(): Promise<Category[]> {
   try {
-    const q = query(collection(db, 'categories'), where('active', '==', true), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs
+    const liteSnap = await liteGetDocs(
+      liteQuery(liteCollection(liteDb, 'categories'), liteWhere('active', '==', true), liteLimit(100))
+    );
+    return liteSnap.docs
       .map((d) => ({ id: d.id, ...d.data() } as Category))
       .sort((a, b) => a.sortOrder - b.sortOrder);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'categories');
+  } catch (liteErr) {
+    try {
+      const q = query(collection(db, 'categories'), where('active', '==', true), limit(100));
+      const snap = await getDocs(q);
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as Category))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+    } catch (error) {
+      if (isOfflineOrUnavailableError(error) || isOfflineOrUnavailableError(liteErr)) {
+        return [];
+      }
+      handleFirestoreError(error, OperationType.LIST, 'categories');
+    }
   }
 }
 
@@ -634,12 +1174,24 @@ export async function fetchAllCategoriesAdmin(): Promise<Category[]> {
 
 export async function fetchActiveBanners(): Promise<Banner[]> {
   try {
-    const snap = await getDocs(query(collection(db, 'banners'), where('active', '==', true), limit(20)));
-    return snap.docs
+    const liteSnap = await liteGetDocs(
+      liteQuery(liteCollection(liteDb, 'banners'), liteWhere('active', '==', true), liteLimit(20))
+    );
+    return liteSnap.docs
       .map((d) => ({ id: d.id, ...d.data() } as Banner))
       .sort((a, b) => a.sortOrder - b.sortOrder);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'banners');
+  } catch (liteErr) {
+    try {
+      const snap = await getDocs(query(collection(db, 'banners'), where('active', '==', true), limit(20)));
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as Banner))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+    } catch (error) {
+      if (isOfflineOrUnavailableError(error) || isOfflineOrUnavailableError(liteErr)) {
+        return [];
+      }
+      handleFirestoreError(error, OperationType.LIST, 'banners');
+    }
   }
 }
 
@@ -656,11 +1208,21 @@ export async function fetchAllBannersAdmin(): Promise<Banner[]> {
 
 export async function fetchPublishedProducts(): Promise<Product[]> {
   try {
-    const q = query(collection(db, 'products'), where('status', '==', 'published'), limit(120));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Product));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'products');
+    const liteSnap = await liteGetDocs(
+      liteQuery(liteCollection(liteDb, 'products'), liteWhere('status', '==', 'published'), liteLimit(120))
+    );
+    return liteSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Product));
+  } catch (liteErr) {
+    try {
+      const q = query(collection(db, 'products'), where('status', '==', 'published'), limit(120));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Product));
+    } catch (error) {
+      if (isOfflineOrUnavailableError(error) || isOfflineOrUnavailableError(liteErr)) {
+        return [];
+      }
+      handleFirestoreError(error, OperationType.LIST, 'products');
+    }
   }
 }
 
@@ -674,17 +1236,57 @@ export async function fetchAllProductsAdmin(): Promise<Product[]> {
 }
 
 export async function fetchPublishedVariantsForProduct(productId: string): Promise<ProductVariant[]> {
+  if (typeof window !== 'undefined') {
+    try {
+      const resp = await fetch(`/api/storefront/variants/${encodeURIComponent(productId)}`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok && resp.type !== 'opaqueredirect') {
+        const data = (await resp.json()) as { ok?: boolean; variants?: ProductVariant[] };
+        if (data?.ok && Array.isArray(data.variants)) {
+          if (data.variants.length > 0) {
+            return data.variants;
+          }
+          if (APPAREL_VARIANTS_FALLBACK[productId]) {
+            return APPAREL_VARIANTS_FALLBACK[productId];
+          }
+          return [];
+        }
+      }
+    } catch {
+      // Fall back to Firestore SDK
+    }
+  }
   try {
-    const q = query(
-      collection(db, 'productVariants'),
-      where('productId', '==', productId),
-      where('isPublished', '==', true),
-      limit(50)
+    const liteSnap = await liteGetDocs(
+      liteQuery(
+        liteCollection(liteDb, 'productVariants'),
+        liteWhere('productId', '==', productId),
+        liteWhere('isPublished', '==', true),
+        liteLimit(50)
+      )
     );
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductVariant));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'productVariants');
+    const items = liteSnap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductVariant));
+    return items.length > 0 ? items : APPAREL_VARIANTS_FALLBACK[productId] || [];
+  } catch (liteErr) {
+    try {
+      const q = query(
+        collection(db, 'productVariants'),
+        where('productId', '==', productId),
+        where('isPublished', '==', true),
+        limit(50)
+      );
+      const snap = await getDocs(q);
+      const items = snap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductVariant));
+      return items.length > 0 ? items : APPAREL_VARIANTS_FALLBACK[productId] || [];
+    } catch (error) {
+      if (isOfflineOrUnavailableError(error) || isOfflineOrUnavailableError(liteErr)) {
+        return APPAREL_VARIANTS_FALLBACK[productId] || [];
+      }
+      handleFirestoreError(error, OperationType.LIST, 'productVariants');
+    }
   }
 }
 
@@ -710,18 +1312,34 @@ export async function fetchProductRevisionsAdmin(): Promise<ProductRevision[]> {
 
 export async function fetchApprovedReviews(productId?: string): Promise<ProductReview[]> {
   try {
-    const q = productId
-      ? query(
-          collection(db, 'productReviews'),
-          where('productId', '==', productId),
-          where('approved', '==', true),
-          limit(50)
+    const lq = productId
+      ? liteQuery(
+          liteCollection(liteDb, 'productReviews'),
+          liteWhere('productId', '==', productId),
+          liteWhere('approved', '==', true),
+          liteLimit(50)
         )
-      : query(collection(db, 'productReviews'), where('approved', '==', true), limit(20));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductReview));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'productReviews');
+      : liteQuery(liteCollection(liteDb, 'productReviews'), liteWhere('approved', '==', true), liteLimit(20));
+    const liteSnap = await liteGetDocs(lq);
+    return liteSnap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductReview));
+  } catch (liteErr) {
+    try {
+      const q = productId
+        ? query(
+            collection(db, 'productReviews'),
+            where('productId', '==', productId),
+            where('approved', '==', true),
+            limit(50)
+          )
+        : query(collection(db, 'productReviews'), where('approved', '==', true), limit(20));
+      const snap = await getDocs(q);
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductReview));
+    } catch (error) {
+      if (isOfflineOrUnavailableError(error) || isOfflineOrUnavailableError(liteErr)) {
+        return [];
+      }
+      handleFirestoreError(error, OperationType.LIST, 'productReviews');
+    }
   }
 }
 
@@ -759,13 +1377,25 @@ export async function submitCustomerReview(
 
 export async function fetchActiveShippingRates(): Promise<ShippingRate[]> {
   try {
-    const q = query(collection(db, 'shippingRates'), where('active', '==', true), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs
+    const liteSnap = await liteGetDocs(
+      liteQuery(liteCollection(liteDb, 'shippingRates'), liteWhere('active', '==', true), liteLimit(50))
+    );
+    return liteSnap.docs
       .map((d) => ({ id: d.id, ...d.data() } as ShippingRate))
       .sort((a, b) => a.sortOrder - b.sortOrder);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'shippingRates');
+  } catch (liteErr) {
+    try {
+      const q = query(collection(db, 'shippingRates'), where('active', '==', true), limit(50));
+      const snap = await getDocs(q);
+      return snap.docs
+        .map((d) => ({ id: d.id, ...d.data() } as ShippingRate))
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+    } catch (error) {
+      if (isOfflineOrUnavailableError(error) || isOfflineOrUnavailableError(liteErr)) {
+        return [];
+      }
+      handleFirestoreError(error, OperationType.LIST, 'shippingRates');
+    }
   }
 }
 

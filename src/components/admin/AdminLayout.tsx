@@ -93,7 +93,13 @@ export interface AdminDataBundle {
   admins: AdminMember[];
 }
 
-export function AdminLayout({ secretPath }: { secretPath: string }) {
+export function AdminLayout({
+  secretPath,
+  mode = 'dashboard',
+}: {
+  secretPath: string;
+  mode?: 'login' | 'dashboard';
+}) {
   const {
     user,
     authReady,
@@ -103,6 +109,7 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
     serverVerified,
     adminMember,
     hasPermission,
+    signInWithGoogle,
     signInAdmin,
     verifyCurrentAdminSession,
     signingIn,
@@ -118,6 +125,7 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [verifyingSession, setVerifyingSession] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -140,8 +148,16 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
     admins: [],
   });
 
+  // Route Guard 1: Redirect unauthenticated visitors from /admin -> /admin/login
   useEffect(() => {
-    if (!authReady || !user || serverVerified) return;
+    if (mode === 'dashboard' && authReady && !user && !signingIn) {
+      navigate('/admin/login', { replace: true });
+    }
+  }, [mode, authReady, user, signingIn, navigate]);
+
+  // Route Guard 2: Verify Firebase ID Token & Custom Claims / Server Role on the backend
+  useEffect(() => {
+    if (!authReady || !user || serverVerified || signingIn) return;
     let active = true;
     setVerifyingSession(true);
     verifyCurrentAdminSession(secretPath).finally(() => {
@@ -150,10 +166,30 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
     return () => {
       active = false;
     };
-  }, [authReady, user, serverVerified, secretPath, verifyCurrentAdminSession]);
+  }, [authReady, user, serverVerified, signingIn, secretPath, verifyCurrentAdminSession]);
+
+  // Route Guard 3: Redirect authorized admins from /admin/login -> /admin
+  useEffect(() => {
+    if (mode === 'login' && authReady && user && !verifyingSession && serverVerified && isStaff) {
+      navigate('/admin', { replace: true });
+    }
+  }, [mode, authReady, user, verifyingSession, serverVerified, isStaff, navigate]);
+
+  // Route Guard 4: Redirect unauthorized signed-in users from /admin -> /admin/login
+  useEffect(() => {
+    if (
+      mode === 'dashboard' &&
+      authReady &&
+      user &&
+      !verifyingSession &&
+      (!serverVerified || !isStaff)
+    ) {
+      navigate('/admin/login', { replace: true });
+    }
+  }, [mode, authReady, user, verifyingSession, serverVerified, isStaff, navigate]);
 
   const loadAdminData = async () => {
-    if (!isStaff || !hasAdminClaim || !serverVerified) return;
+    if (!isStaff || !serverVerified) return;
     setLoading(true);
     try {
       const [
@@ -206,10 +242,10 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
   };
 
   useEffect(() => {
-    if (authReady && user && serverVerified && hasAdminClaim && isStaff) {
+    if (authReady && user && serverVerified && isStaff) {
       loadAdminData();
     }
-  }, [authReady, user, serverVerified, hasAdminClaim, isStaff]);
+  }, [authReady, user, serverVerified, isStaff]);
 
   const reloadAll = async () => {
     await Promise.all([loadAdminData(), refreshStorefront()]);
@@ -223,11 +259,19 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
     }
   };
 
-  if (!authReady || (user && verifyingSession)) {
+  if (
+    !authReady ||
+    (user && verifyingSession) ||
+    (mode === 'dashboard' && (!user || !serverVerified || !isStaff))
+  ) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-stone-100" dir="rtl">
         <div className="w-7 h-7 border-2 border-stone-300 border-t-stone-900 rounded-full animate-spin" />
-        <p className="text-sm text-stone-600">جاري التحقق من صلاحيات المدير...</p>
+        <p className="text-sm text-stone-600">
+          {mode === 'dashboard' && authReady && (!user || (!verifyingSession && (!serverVerified || !isStaff)))
+            ? 'جاري التحويل إلى صفحة تسجيل دخول الإدارة...'
+            : 'جاري التحقق من صلاحيات المدير...'}
+        </p>
       </div>
     );
   }
@@ -244,8 +288,8 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
               <h1 className="text-xl font-bold text-stone-900 font-display">
                 تسجيل دخول المدير
               </h1>
-              <p className="text-xs text-stone-500 mt-1">
-                منطقة إدارة مقيدة — التحقق عبر Firebase Authentication وصلاحيات Admin Custom Claims
+              <p className="text-xs text-stone-500 mt-1 leading-relaxed">
+                الدخول مخصص لحساب Google المصرح له بإدارة المتجر
               </p>
             </div>
           </div>
@@ -265,63 +309,90 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
             </div>
           )}
 
-          <form onSubmit={handleLoginSubmit} className="space-y-4 text-right">
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                البريد الإلكتروني للمدير
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="email"
-                  required
-                  dir="ltr"
-                  autoComplete="username"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@domain.com"
-                  className="w-full pr-10 pl-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
-                />
-              </div>
-            </div>
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={() => signInWithGoogle(secretPath)}
+            className="w-full py-3 px-4 bg-stone-900 text-white text-sm font-semibold rounded-xl hover:bg-stone-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-3"
+          >
+            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#EA4335"
+                d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-2H12z"
+              />
+            </svg>
+            <span>{signingIn ? 'جاري التحقق والدخول...' : 'تسجيل الدخول بحساب Google'}</span>
+          </button>
 
-            <div>
-              <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                كلمة المرور
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  dir="ltr"
-                  autoComplete="current-password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full pr-10 pl-10 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
-                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
+          <div className="text-center">
             <button
-              type="submit"
-              disabled={signingIn}
-              className="w-full py-3 bg-stone-900 text-white text-sm font-semibold rounded-xl hover:bg-stone-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+              type="button"
+              onClick={() => setShowEmailLogin((v) => !v)}
+              className="text-xs text-stone-500 hover:text-stone-800 underline underline-offset-4"
             >
-              {signingIn ? 'جاري التحقق وتسجيل الدخول...' : 'دخول لوحة التحكم'}
+              {showEmailLogin ? 'إخفاء الدخول بالبريد وكلمة المرور' : 'الدخول بالبريد وكلمة المرور'}
             </button>
-          </form>
+          </div>
 
-          <div className="pt-2 border-t border-stone-100 text-center">
+          {showEmailLogin && (
+            <form onSubmit={handleLoginSubmit} className="space-y-4 text-right pt-2 border-t border-stone-100">
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                  البريد الإلكتروني للمدير
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    required
+                    dir="ltr"
+                    autoComplete="username"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@domain.com"
+                    className="w-full pr-10 pl-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                  كلمة المرور
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    dir="ltr"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="w-full pr-10 pl-10 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                    aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={signingIn}
+                className="w-full py-2.5 bg-stone-800 text-white text-sm font-semibold rounded-xl hover:bg-stone-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+              >
+                {signingIn ? 'جاري التحقق...' : 'دخول بالبريد وكلمة المرور'}
+              </button>
+            </form>
+          )}
+
+          <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => navigate('/')}
@@ -329,33 +400,58 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
             >
               العودة إلى المتجر
             </button>
+            <a
+              href={secretPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-semibold text-stone-700 hover:text-stone-950 underline underline-offset-4"
+            >
+              فتح في نافذة جديدة
+            </a>
           </div>
         </div>
       </div>
     );
   }
 
-  if (!hasAdminClaim || !serverVerified || !isStaff) {
+  if (!serverVerified || !isStaff) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-stone-950 p-6" dir="rtl">
         <div className="max-w-lg w-full bg-white border border-stone-200 rounded-2xl p-8 space-y-5 text-right shadow-2xl">
           <h1 className="text-xl font-bold text-red-800 font-display">
-            غير مصرح لك بدخول لوحة التحكم
+            غير مصرح لهذا الحساب بدخول لوحة التحكم
           </h1>
           <p className="text-sm text-stone-600 leading-relaxed">
-            {authError || (
-              <>
-                تمت مصادقة الحساب <strong dir="ltr">{user.email}</strong>، لكنه لا يحمل صلاحية المدير المطلوبة (<code dir="ltr">admin: true</code> في Firebase Custom Claims).
-              </>
-            )}
+            الحساب المسجل حالياً هو <strong dir="ltr">{user.email}</strong>، غير مصرح له بدخول لوحة التحكم. يرجى تسجيل الدخول بحساب المدير المصرح له.
           </p>
+          {authError && (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-3.5 text-xs text-red-900 leading-relaxed">
+              {authError}
+            </div>
+          )}
           <div className="bg-stone-50 border border-stone-200 rounded-xl p-4 text-xs space-y-1">
             <p className="text-stone-500">معرف المستخدم (UID):</p>
             <p className="font-mono-num font-bold text-stone-900 select-all" dir="ltr">
               {user.uid}
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={() => signInWithGoogle(secretPath)}
+              className="px-5 py-2.5 bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold rounded-lg disabled:opacity-60"
+            >
+              {signingIn ? 'جاري التبديل...' : 'تبديل الحساب والدخول بـ Google'}
+            </button>
+            <a
+              href={secretPath}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2.5 border border-stone-300 text-stone-800 text-sm font-semibold rounded-lg hover:bg-stone-50"
+            >
+              فتح في نافذة جديدة
+            </a>
             <button
               type="button"
               onClick={logout}

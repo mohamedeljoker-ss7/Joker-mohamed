@@ -43,6 +43,10 @@ service cloud.firestore {
       return isSignedIn() && (request.auth.token.admin == true || request.auth.token.role == 'owner_admin');
     }
 
+    function isOwnerEmail() {
+      return isVerified() && request.auth.token.email == 'mhmdbdaltwabalsdawyaljwkr@gmail.com';
+    }
+
     function adminDoc() {
       return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
     }
@@ -54,7 +58,7 @@ service cloud.firestore {
     }
 
     function isOwnerAdmin() {
-      return hasAdminClaim() || (isStaffDoc() && adminDoc().role == 'owner_admin');
+      return hasAdminClaim() || isOwnerEmail() || (isStaffDoc() && adminDoc().role == 'owner_admin');
     }
 
     function isStaff() {
