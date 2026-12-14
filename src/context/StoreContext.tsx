@@ -375,7 +375,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? 'قام المتصفح بحظر النافذة المنبثقة داخل المعاينة. اضغط على «فتح في نافذة جديدة» بالأسفل ثم سجل الدخول.'
             : 'قام المتصفح بحظر النافذة المنبثقة. يرجى السماح بالنوافذ المنبثقة والمحاولة مرة أخرى.';
         } else if (code === 'auth/unauthorized-domain') {
-          message = 'هذا النطاق غير مضاف في Authorized domains داخل Firebase Authentication.';
+          const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+          message = currentHost
+            ? `النطاق (${currentHost}) غير مضاف في Authorized domains داخل Firebase Authentication.`
+            : 'هذا النطاق غير مضاف في Authorized domains داخل Firebase Authentication.';
         } else if (code === 'auth/network-request-failed') {
           message = 'تعذر الاتصال بخدمة تسجيل الدخول. تحقق من اتصالك بالإنترنت أو افتح الصفحة في نافذة جديدة.';
         }
