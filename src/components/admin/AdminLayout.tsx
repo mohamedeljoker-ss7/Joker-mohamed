@@ -261,7 +261,7 @@ export function AdminLayout({
 
   if (
     !authReady ||
-    (user && verifyingSession) ||
+    (user && (verifyingSession || signingIn)) ||
     (mode === 'dashboard' && (!user || !serverVerified || !isStaff))
   ) {
     return (

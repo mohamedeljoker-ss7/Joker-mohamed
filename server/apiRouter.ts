@@ -506,6 +506,76 @@ const APPAREL_VARIANTS_PUBLIC: Record<string, Record<string, unknown>[]> = {
   ],
 };
 
+const OWNER_PERMISSION_KEYS = [
+  'products.create',
+  'products.edit',
+  'products.approve',
+  'products.delete',
+  'categories.manage',
+  'inventory.manage',
+  'orders.manage',
+  'payments.view',
+  'payments.manage',
+  'customers.view',
+  'customers.manage',
+  'shipping.manage',
+  'coupons.manage',
+  'settings.manage',
+  'support.manage',
+  'audit.view',
+];
+
+async function firestoreRestBootstrapOwnerAdmin(
+  cfg: FirestoreAppletConfig,
+  decoded: { uid: string; email?: string; name?: string },
+  idToken: string
+): Promise<boolean> {
+  if (!cfg.projectId || !cfg.firestoreDatabaseId || cfg.projectId === 'remixed-project-id') {
+    return false;
+  }
+  const keyParam = cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : '';
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(cfg.firestoreDatabaseId)}/documents:commit${keyParam}`;
+  const docName = `projects/${cfg.projectId}/databases/${cfg.firestoreDatabaseId}/documents/admins/${decoded.uid}`;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields: {
+              uid: { stringValue: decoded.uid },
+              email: { stringValue: String(decoded.email || '').slice(0, 150) },
+              displayName: {
+                stringValue: String(decoded.name || decoded.email || 'المدير الرئيسي').slice(0, 100),
+              },
+              role: { stringValue: 'owner_admin' },
+              permissions: {
+                arrayValue: {
+                  values: OWNER_PERMISSION_KEYS.map((k) => ({ stringValue: k })),
+                },
+              },
+              active: { booleanValue: true },
+            },
+          },
+          currentDocument: { exists: false },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ],
+    }),
+  });
+
+  return resp.ok;
+}
+
 interface VerifiedAdminResult {
   authorized: boolean;
   status: number;
@@ -600,6 +670,30 @@ async function verifyAdminBearerToken(
         role: adminDoc.role,
         isAdminClaim: adminDoc.role === 'owner_admin',
       };
+    }
+
+    // 4. First-time owner bootstrap governed by Firestore Security Rules (isOwnerEmail / isOwnerAdmin)
+    if (!adminDoc && decoded.email_verified) {
+      const bootstrapped = await firestoreRestBootstrapOwnerAdmin(
+        firestoreCfg,
+        {
+          uid: decoded.uid,
+          email: decoded.email,
+          name: typeof decoded.name === 'string' ? decoded.name : undefined,
+        },
+        idToken
+      ).catch(() => false);
+
+      if (bootstrapped) {
+        return {
+          authorized: true,
+          status: 200,
+          uid: decoded.uid,
+          email: decoded.email || '',
+          role: 'owner_admin',
+          isAdminClaim: true,
+        };
+      }
     }
 
     return {
