@@ -4,6 +4,7 @@ import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { Auth, getAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 export interface FirestoreAppletConfig {
   projectId: string;
@@ -12,9 +13,12 @@ export interface FirestoreAppletConfig {
 }
 
 export function loadFirestoreConfig(): FirestoreAppletConfig {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
     path.resolve(process.cwd(), 'firebase-applet-config.json'),
     path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', 'firebase-applet-config.json'),
+    path.resolve(currentDir, '..', '..', 'firebase-applet-config.json'),
   ];
   for (const cfgPath of candidates) {
     try {
@@ -340,14 +344,14 @@ const APPAREL_CATEGORIES_PUBLIC: Record<string, unknown>[] = [
     active: true,
   },
   {
-    id: 'cat_sportswear',
-    name: 'ملابس رياضية وكاجوال',
-    nameEn: 'Activewear & Loungewear',
-    slug: 'activewear',
-    description: 'أطقم رياضية قطنية ومريحة للحركة اليومية',
+    id: 'cat_handmade_bags',
+    name: 'شنط هاند ميد',
+    nameEn: 'Handmade Bags',
+    slug: 'handmade-bags',
+    description: 'شنط هاند ميد مكرمية وكروشيه وجلد بتصاميم يدوية فاخرة',
     parentId: '',
     iconName: 'Tag',
-    imageUrl: '/src/assets/images/product_cotton_tshirt_1796748902957.jpg',
+    imageUrl: '/src/assets/images/category_handmade_bags_1797515033635.jpg',
     sortOrder: 6,
     active: true,
   },
@@ -573,7 +577,12 @@ async function firestoreRestBootstrapOwnerAdmin(
     }),
   });
 
-  return resp.ok;
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    console.warn('firestoreRestBootstrapOwnerAdmin failed:', resp.status, errText.slice(0, 300));
+    return false;
+  }
+  return true;
 }
 
 interface VerifiedAdminResult {
@@ -702,7 +711,8 @@ async function verifyAdminBearerToken(
       code: 'UNAUTHORIZED_ADMIN',
       error: 'هذا الحساب لا يملك صلاحية الدخول إلى لوحة الإدارة.',
     };
-  } catch {
+  } catch (err) {
+    console.warn('verifyIdToken failed:', err instanceof Error ? err.message : String(err));
     return {
       authorized: false,
       status: 401,
@@ -843,6 +853,20 @@ export function mountApiRoutes(app: Express, firestoreCfg: FirestoreAppletConfig
             : r
         );
       }
+
+      const filteredCategories = finalCategories.filter(
+        (c) => String(c.id || '') !== 'cat_sportswear' && String(c.name || '').trim() !== 'ملابس رياضية وكاجوال'
+      );
+      if (
+        filteredCategories.length !== finalCategories.length &&
+        !filteredCategories.some((c) => String(c.id || '') === 'cat_handmade_bags')
+      ) {
+        const handmadeCat = APPAREL_CATEGORIES_PUBLIC.find((c) => c.id === 'cat_handmade_bags');
+        if (handmadeCat) {
+          filteredCategories.push(handmadeCat);
+        }
+      }
+      finalCategories = filteredCategories;
 
       res.json({
         ok: true,

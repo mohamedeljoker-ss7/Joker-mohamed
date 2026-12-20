@@ -4,6 +4,7 @@ import { useStore } from '../../context/StoreContext';
 import {
   ActorContext,
   deleteCategoryAdmin,
+  getReadableErrorMessage,
   saveCategoryAdmin,
   slugify,
   swapCategoryOrderAdmin,
@@ -78,7 +79,7 @@ export function AdminCategories({
       resetForm();
       await onReload();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'تعذر حفظ القسم', 'error');
+      notify(getReadableErrorMessage(err, 'تعذر حفظ القسم'), 'error');
     } finally {
       setSaving(false);
     }
@@ -214,8 +215,12 @@ export function AdminCategories({
                     type="button"
                     disabled={idx === 0}
                     onClick={async () => {
-                      await swapCategoryOrderAdmin(cat, categories[idx - 1], actor);
-                      await onReload();
+                      try {
+                        await swapCategoryOrderAdmin(cat, categories[idx - 1], actor);
+                        await onReload();
+                      } catch (err) {
+                        notify(getReadableErrorMessage(err, 'تعذر تغيير ترتيب القسم'), 'error');
+                      }
                     }}
                     className="p-1.5 border border-stone-200 rounded disabled:opacity-30"
                     aria-label="تحريك لأعلى"
@@ -226,8 +231,12 @@ export function AdminCategories({
                     type="button"
                     disabled={idx === categories.length - 1}
                     onClick={async () => {
-                      await swapCategoryOrderAdmin(cat, categories[idx + 1], actor);
-                      await onReload();
+                      try {
+                        await swapCategoryOrderAdmin(cat, categories[idx + 1], actor);
+                        await onReload();
+                      } catch (err) {
+                        notify(getReadableErrorMessage(err, 'تعذر تغيير ترتيب القسم'), 'error');
+                      }
                     }}
                     className="p-1.5 border border-stone-200 rounded disabled:opacity-30"
                     aria-label="تحريك لأسفل"
@@ -244,9 +253,13 @@ export function AdminCategories({
                   <button
                     type="button"
                     onClick={async () => {
-                      await deleteCategoryAdmin(cat.id, cat.name, actor);
-                      notify('تم حذف القسم', 'info');
-                      await onReload();
+                      try {
+                        await deleteCategoryAdmin(cat.id, cat.name, actor);
+                        notify('تم حذف القسم', 'info');
+                        await onReload();
+                      } catch (err) {
+                        notify(getReadableErrorMessage(err, 'تعذر حذف القسم'), 'error');
+                      }
                     }}
                     className="p-1.5 text-red-600 hover:text-red-800"
                     aria-label="حذف"

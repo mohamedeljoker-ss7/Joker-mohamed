@@ -186,8 +186,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    getRedirectResult(auth).catch(() => {
-      // ignore empty/no-op redirect checks
+    getRedirectResult(auth).catch((error) => {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      if (!code || code === 'auth/no-auth-event') return;
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+      let message = `تعذر إتمام تسجيل الدخول بحساب Google (${code}).`;
+      if (code === 'auth/unauthorized-domain') {
+        message = currentHost
+          ? `النطاق (${currentHost}) غير مضاف في Authorized domains داخل Firebase Authentication.`
+          : 'هذا النطاق غير مضاف في Authorized domains داخل Firebase Authentication.';
+      } else if (code === 'auth/network-request-failed') {
+        message = 'تعذر الاتصال بخدمة تسجيل الدخول. تحقق من اتصالك بالإنترنت وحاول مرة أخرى.';
+      }
+      setAuthError(message);
+      notify(message, 'error');
     });
 
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {

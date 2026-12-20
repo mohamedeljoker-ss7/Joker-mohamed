@@ -9,6 +9,7 @@ import {
   createProductWithWorkflow,
   deleteProductAdmin,
   fetchAllVariantsForProductAdmin,
+  getReadableErrorMessage,
   ProductFormPayload,
   rejectProductReview,
   rejectProductRevision,
@@ -189,7 +190,7 @@ export function AdminProducts({
       setFormOpen(false);
       await onReload();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'تعذر حفظ المنتج', 'error');
+      notify(getReadableErrorMessage(err, 'تعذر حفظ المنتج'), 'error');
     } finally {
       setSaving(false);
     }
@@ -212,7 +213,7 @@ export function AdminProducts({
       setRejectReason('');
       await onReload();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'خطأ أثناء الرفض', 'error');
+      notify(getReadableErrorMessage(err, 'خطأ أثناء الرفض'), 'error');
     }
   };
 
@@ -382,9 +383,13 @@ export function AdminProducts({
                             <button
                               type="button"
                               onClick={async () => {
-                                await setProductLifecycleStatus(p, 'archived', actor);
-                                notify('تم إيقاف/أرشفة المنتج', 'info');
-                                await onReload();
+                                try {
+                                  await setProductLifecycleStatus(p, 'archived', actor);
+                                  notify('تم إيقاف/أرشفة المنتج', 'info');
+                                  await onReload();
+                                } catch (err) {
+                                  notify(getReadableErrorMessage(err, 'تعذر أرشفة المنتج'), 'error');
+                                }
                               }}
                               className="px-2.5 py-1 border border-stone-300 text-stone-700 rounded hover:bg-stone-50"
                             >
@@ -395,9 +400,13 @@ export function AdminProducts({
                             <button
                               type="button"
                               onClick={async () => {
-                                await setProductLifecycleStatus(p, 'published', actor);
-                                notify('تمت إعادة نشر المنتج', 'success');
-                                await onReload();
+                                try {
+                                  await setProductLifecycleStatus(p, 'published', actor);
+                                  notify('تمت إعادة نشر المنتج', 'success');
+                                  await onReload();
+                                } catch (err) {
+                                  notify(getReadableErrorMessage(err, 'تعذر إعادة نشر المنتج'), 'error');
+                                }
                               }}
                               className="px-2.5 py-1 bg-stone-900 text-white rounded"
                             >
@@ -408,9 +417,13 @@ export function AdminProducts({
                             <button
                               type="button"
                               onClick={async () => {
-                                await deleteProductAdmin(p, actor);
-                                notify('تم حذف المنتج', 'info');
-                                await onReload();
+                                try {
+                                  await deleteProductAdmin(p, actor);
+                                  notify('تم حذف المنتج', 'info');
+                                  await onReload();
+                                } catch (err) {
+                                  notify(getReadableErrorMessage(err, 'تعذر حذف المنتج'), 'error');
+                                }
                               }}
                               className="p-1 text-red-600 hover:text-red-800"
                               aria-label="حذف"
@@ -470,9 +483,13 @@ export function AdminProducts({
                           <button
                             type="button"
                             onClick={async () => {
-                              await approveAndPublishProduct(p, actor);
-                              notify(`تمت الموافقة ونشر "${p.name}"`, 'success');
-                              await onReload();
+                              try {
+                                await approveAndPublishProduct(p, actor);
+                                notify(`تمت الموافقة ونشر "${p.name}"`, 'success');
+                                await onReload();
+                              } catch (err) {
+                                notify(getReadableErrorMessage(err, 'تعذر نشر المنتج'), 'error');
+                              }
                             }}
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 text-white rounded-lg text-xs font-semibold hover:bg-emerald-800"
                           >
@@ -527,9 +544,13 @@ export function AdminProducts({
                             <button
                               type="button"
                               onClick={async () => {
-                                await approveProductRevision(rev, actor);
-                                notify('تم اعتماد التعديل وتحديث المنتج المنشور', 'success');
-                                await onReload();
+                                try {
+                                  await approveProductRevision(rev, actor);
+                                  notify('تم اعتماد التعديل وتحديث المنتج المنشور', 'success');
+                                  await onReload();
+                                } catch (err) {
+                                  notify(getReadableErrorMessage(err, 'تعذر اعتماد التعديل'), 'error');
+                                }
                               }}
                               className="px-3.5 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg"
                             >
@@ -638,8 +659,13 @@ export function AdminProducts({
                       <button
                         type="button"
                         onClick={async () => {
-                          await approveOrDeleteReviewAdmin(rev.id, 'approve', actor);
-                          await onReload();
+                          try {
+                            await approveOrDeleteReviewAdmin(rev.id, 'approve', actor);
+                            notify('تم نشر التقييم بنجاح', 'success');
+                            await onReload();
+                          } catch (err) {
+                            notify(getReadableErrorMessage(err, 'تعذر نشر التقييم'), 'error');
+                          }
                         }}
                         className="px-3 py-1.5 bg-emerald-700 text-white rounded-lg font-semibold"
                       >
@@ -649,8 +675,13 @@ export function AdminProducts({
                     <button
                       type="button"
                       onClick={async () => {
-                        await approveOrDeleteReviewAdmin(rev.id, 'delete', actor);
-                        await onReload();
+                        try {
+                          await approveOrDeleteReviewAdmin(rev.id, 'delete', actor);
+                          notify('تم حذف التقييم', 'info');
+                          await onReload();
+                        } catch (err) {
+                          notify(getReadableErrorMessage(err, 'تعذر حذف التقييم'), 'error');
+                        }
                       }}
                       className="px-3 py-1.5 border border-red-200 text-red-700 rounded-lg font-semibold"
                     >
@@ -1086,9 +1117,14 @@ export function AdminProducts({
                 <button
                   type="button"
                   onClick={async () => {
-                    await approveAndPublishProduct(previewProduct, actor);
-                    setPreviewProduct(null);
-                    await onReload();
+                    try {
+                      await approveAndPublishProduct(previewProduct, actor);
+                      notify(`تمت الموافقة ونشر "${previewProduct.name}"`, 'success');
+                      setPreviewProduct(null);
+                      await onReload();
+                    } catch (err) {
+                      notify(getReadableErrorMessage(err, 'تعذر نشر المنتج'), 'error');
+                    }
                   }}
                   className="px-4 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg"
                 >

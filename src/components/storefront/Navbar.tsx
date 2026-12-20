@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Menu, Search, ShoppingBag, X } from 'lucide-react';
+import { Menu, Search, Shield, ShoppingBag, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 
 export function Navbar() {
   const {
     route,
     navigate,
+    isStaff,
     settings,
     categories,
     banners,
@@ -255,6 +256,19 @@ export function Navbar() {
               </div>
             )}
 
+            <div className="mt-auto border-t border-stone-200 pt-4">
+              <button
+                type="button"
+                onClick={() => {
+                  navigate(isStaff ? '/admin' : '/admin/login');
+                  setMobileMenuOpen(false);
+                }}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 transition-colors"
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>لوحة التحكم</span>
+              </button>
+            </div>
           </aside>
         </div>
       )}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useStore } from '../../context/StoreContext';
-import { ActorContext, createRefundAdmin } from '../../services/storeService';
+import { ActorContext, createRefundAdmin, getReadableErrorMessage } from '../../services/storeService';
 import {
   PAYMENT_STATUS_LABELS,
   PaymentGatewayConfigStatus,
@@ -46,7 +46,7 @@ export function AdminPayments({
       setRefundReason('');
       await onReload();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'تعذر تسجيل الاسترداد', 'error');
+      notify(getReadableErrorMessage(err, 'تعذر تسجيل الاسترداد'), 'error');
     }
   };
 

@@ -12,7 +12,7 @@ service firebase.storage {
           || request.auth.token.role == 'owner_admin'
           || request.auth.token.role == 'product_manager'
           || request.auth.token.role == 'inventory_manager'
-          || request.auth.token.email == 'mhmdbdaltwabalsdawyaljwkr@gmail.com'
+          || (request.auth.token.email is string && request.auth.token.email.lower() == 'mhmdbdaltwabalsdawyaljwkr@gmail.com')
         )
         && (
           request.resource == null

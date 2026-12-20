@@ -110,6 +110,31 @@ export interface ActorContext {
   displayName: string;
 }
 
+export function getReadableErrorMessage(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (!raw) return fallback;
+  let extracted = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      extracted = parsed.error.trim();
+    }
+  } catch {
+    // not JSON
+  }
+  const lower = extracted.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+    return 'ليست لديك صلاحية كافية لتنفيذ هذا الإجراء أو أن البيانات لا تطابق قواعد الحماية.';
+  }
+  if (lower.includes('unauthenticated')) {
+    return 'انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى.';
+  }
+  if (lower.includes('unavailable') || lower.includes('network')) {
+    return 'تعذر الاتصال بقاعدة البيانات. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.';
+  }
+  return extracted || fallback;
+}
+
 export async function writeAuditLog(
   actor: ActorContext,
   action: string,
@@ -193,6 +218,11 @@ export async function syncSignedInUserAndAdmin(
       return liteAdminSnap.data() as AdminMember;
     }
 
+    const adminSnap = await getDoc(adminRef).catch(() => null);
+    if (adminSnap && adminSnap.exists()) {
+      return adminSnap.data() as AdminMember;
+    }
+
     if (isClaimAdmin || isServerOwner) {
       const ownerDoc: AdminMember = {
         uid: user.uid,
@@ -206,11 +236,6 @@ export async function syncSignedInUserAndAdmin(
       };
       setDoc(adminRef, ownerDoc).catch((err) => console.warn('Admin doc bootstrap note:', err));
       return ownerDoc;
-    }
-
-    const adminSnap = await getDoc(adminRef);
-    if (adminSnap.exists()) {
-      return adminSnap.data() as AdminMember;
     }
   } catch (error) {
     console.warn('Admin lookup note:', error);
@@ -306,14 +331,14 @@ const APPAREL_CATEGORIES_SEED: Omit<Category, 'createdAt' | 'updatedAt'>[] = [
     active: true,
   },
   {
-    id: 'cat_sportswear',
-    name: 'ملابس رياضية وكاجوال',
-    nameEn: 'Activewear & Loungewear',
-    slug: 'activewear',
-    description: 'أطقم رياضية قطنية ومريحة للحركة اليومية',
+    id: 'cat_handmade_bags',
+    name: 'شنط هاند ميد',
+    nameEn: 'Handmade Bags',
+    slug: 'handmade-bags',
+    description: 'شنط هاند ميد مكرمية وكروشيه وجلد بتصاميم يدوية فاخرة',
     parentId: '',
     iconName: 'Tag',
-    imageUrl: '/src/assets/images/product_cotton_tshirt_1796748902957.jpg',
+    imageUrl: '/src/assets/images/category_handmade_bags_1797515033635.jpg',
     sortOrder: 6,
     active: true,
   },
@@ -749,39 +774,69 @@ export async function migrateStoreToApparelOnly(actor: ActorContext): Promise<bo
   try {
     const existingCats = await getDocs(query(collection(db, 'categories'), limit(50)));
     const catIds = new Set(existingCats.docs.map((d) => d.id));
+    const sportswearDocs = existingCats.docs.filter(
+      (d) => d.id === 'cat_sportswear' || String(d.data()?.name || '').trim() === 'ملابس رياضية وكاجوال'
+    );
     const hasLegacyCategories = LEGACY_NON_APPAREL_CATEGORY_IDS.some((id) => catIds.has(id));
+    const hasSportswearCategory = sportswearDocs.length > 0;
 
-    if (!hasLegacyCategories) {
+    if (!hasLegacyCategories && !hasSportswearCategory) {
       return false;
     }
 
     const batch = writeBatch(db);
-    for (const legacyCatId of LEGACY_NON_APPAREL_CATEGORY_IDS) {
-      batch.delete(doc(db, 'categories', legacyCatId));
+    for (const swDoc of sportswearDocs) {
+      batch.delete(doc(db, 'categories', swDoc.id));
     }
-    for (const legacyProdId of LEGACY_NON_APPAREL_PRODUCT_IDS) {
-      batch.delete(doc(db, 'products', legacyProdId));
-    }
-    batch.delete(doc(db, 'productVariants', 'var_anc_gray'));
-    batch.delete(doc(db, 'productVariants', 'var_anc_black'));
 
-    batch.set(
-      doc(db, 'storeSettings', 'main'),
-      {
-        ...DEFAULT_STORE_SETTINGS,
+    if (hasLegacyCategories) {
+      for (const legacyCatId of LEGACY_NON_APPAREL_CATEGORY_IDS) {
+        batch.delete(doc(db, 'categories', legacyCatId));
+      }
+      for (const legacyProdId of LEGACY_NON_APPAREL_PRODUCT_IDS) {
+        batch.delete(doc(db, 'products', legacyProdId));
+      }
+      batch.delete(doc(db, 'productVariants', 'var_anc_gray'));
+      batch.delete(doc(db, 'productVariants', 'var_anc_black'));
+
+      batch.set(
+        doc(db, 'storeSettings', 'main'),
+        {
+          ...DEFAULT_STORE_SETTINGS,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      buildApparelCatalogWrites(batch, actor.uid);
+      await batch.commit();
+      await writeAuditLog(
+        actor,
+        'MIGRATE_APPAREL_ONLY',
+        'storeSettings',
+        'main',
+        'تحويل أقسام ومنتجات المتجر وتحديث قسم شنط هاند ميد'
+      );
+      return true;
+    }
+
+    const handmadeSeed = APPAREL_CATEGORIES_SEED.find((c) => c.id === 'cat_handmade_bags');
+    if (handmadeSeed && !catIds.has('cat_handmade_bags')) {
+      const { id, ...rest } = handmadeSeed;
+      batch.set(doc(db, 'categories', id), {
+        ...rest,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    }
 
-    buildApparelCatalogWrites(batch, actor.uid);
     await batch.commit();
     await writeAuditLog(
       actor,
-      'MIGRATE_APPAREL_ONLY',
-      'storeSettings',
-      'main',
-      'تحويل أقسام ومنتجات المتجر إلى ملابس فقط'
+      'REPLACE_CATEGORY',
+      'category',
+      'cat_handmade_bags',
+      'إزالة قسم ملابس رياضية وكاجوال وإضافة قسم شنط هاند ميد'
     );
     return true;
   } catch (error) {
@@ -975,9 +1030,24 @@ const APPAREL_VARIANTS_FALLBACK: Record<string, ProductVariant[]> = {
 
 function normalizeCategoriesForApparel(cats: Category[]): Category[] {
   const hasLegacy = cats.some((c) => LEGACY_NON_APPAREL_CATEGORY_IDS.includes(c.id));
-  if (!hasLegacy) return cats;
+  const handmadeSeed = APPAREL_CATEGORIES_SEED.find((c) => c.id === 'cat_handmade_bags') as Category | undefined;
+  const swapSportswear = (list: Category[]): Category[] => {
+    const withoutSportswear = list.filter(
+      (c) => c.id !== 'cat_sportswear' && c.name.trim() !== 'ملابس رياضية وكاجوال'
+    );
+    if (
+      withoutSportswear.length !== list.length &&
+      handmadeSeed &&
+      !withoutSportswear.some((c) => c.id === 'cat_handmade_bags')
+    ) {
+      withoutSportswear.push(handmadeSeed);
+    }
+    return withoutSportswear.sort((a, b) => a.sortOrder - b.sortOrder);
+  };
+
+  if (!hasLegacy) return swapSportswear(cats);
   const legacySet = new Set(LEGACY_NON_APPAREL_CATEGORY_IDS);
-  const customCats = cats.filter((c) => !legacySet.has(c.id));
+  const customCats = cats.filter((c) => !legacySet.has(c.id) && c.id !== 'cat_sportswear');
   const merged = new Map<string, Category>();
   for (const seed of APPAREL_CATEGORIES_SEED) {
     merged.set(seed.id, seed as Category);
@@ -985,7 +1055,7 @@ function normalizeCategoriesForApparel(cats: Category[]): Category[] {
   for (const custom of customCats) {
     merged.set(custom.id, custom);
   }
-  return Array.from(merged.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+  return swapSportswear(Array.from(merged.values()));
 }
 
 function normalizeProductsForApparel(prods: Product[], forceApparelNormalize: boolean): Product[] {
@@ -2120,10 +2190,33 @@ export async function validateCouponForCart(
 
 export async function saveStoreSettingsAdmin(settings: StoreSettings, actor: ActorContext): Promise<void> {
   try {
-    await setDoc(doc(db, 'storeSettings', 'main'), {
-      ...settings,
+    const cleanPayload = {
+      storeName: String(settings.storeName || DEFAULT_STORE_SETTINGS.storeName).trim().slice(0, 100),
+      tagline: String(settings.tagline || '').trim().slice(0, 200),
+      logoText: String(settings.logoText || settings.storeName || DEFAULT_STORE_SETTINGS.logoText).trim().slice(0, 60),
+      logoUrl: String(settings.logoUrl || '').trim().slice(0, 500),
+      primaryColor: String(settings.primaryColor || DEFAULT_STORE_SETTINGS.primaryColor).trim().slice(0, 20),
+      accentColor: String(settings.accentColor || DEFAULT_STORE_SETTINGS.accentColor).trim().slice(0, 20),
+      currency: 'EGP' as const,
+      phone: String(settings.phone || '').trim().slice(0, 30),
+      whatsapp: String(settings.whatsapp || '').trim().slice(0, 30),
+      email: String(settings.email || '').trim().slice(0, 120),
+      address: String(settings.address || '').trim().slice(0, 300),
+      facebookUrl: String(settings.facebookUrl || '').trim().slice(0, 300),
+      instagramUrl: String(settings.instagramUrl || '').trim().slice(0, 300),
+      tiktokUrl: String(settings.tiktokUrl || '').trim().slice(0, 300),
+      codEnabled: Boolean(settings.codEnabled),
+      codFee: Math.max(0, Math.min(1000, Number(settings.codFee) || 0)),
+      onlinePaymentEnabled: Boolean(settings.onlinePaymentEnabled),
+      activePaymentGateway: settings.activePaymentGateway || 'none',
+      freeShippingThreshold: Math.max(0, Number(settings.freeShippingThreshold) || 0),
+      taxRate: Math.max(0, Math.min(50, Number(settings.taxRate) || 0)),
+      notifyOnNewOrder: Boolean(settings.notifyOnNewOrder),
+      notifyOnLowStock: Boolean(settings.notifyOnLowStock),
+      notifyOnReview: Boolean(settings.notifyOnReview),
       updatedAt: serverTimestamp(),
-    });
+    };
+    await setDoc(doc(db, 'storeSettings', 'main'), cleanPayload);
     await writeAuditLog(actor, 'UPDATE_STORE_SETTINGS', 'storeSettings', 'main', 'تحديث إعدادات المتجر والدفع والشحن');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'storeSettings/main');
@@ -2478,6 +2571,8 @@ export async function updateOrderStatusAdmin(
   const finalPaymentStatus = nextPaymentStatus || order.paymentStatus;
 
   try {
+    const trackingRef = doc(db, 'orderTracking', trackingKey);
+    const trackingSnap = await getDoc(trackingRef).catch(() => null);
     const batch = writeBatch(db);
     batch.update(doc(db, 'orders', order.id), {
       status: nextStatus,
@@ -2485,9 +2580,15 @@ export async function updateOrderStatusAdmin(
       statusHistory: updatedHistory,
       updatedAt: serverTimestamp(),
     });
-    batch.set(
-      doc(db, 'orderTracking', trackingKey),
-      {
+    if (trackingSnap && trackingSnap.exists()) {
+      batch.update(trackingRef, {
+        status: nextStatus,
+        paymentStatus: finalPaymentStatus,
+        statusHistory: updatedHistory,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(trackingRef, {
         orderId: order.id,
         orderNumber: order.orderNumber,
         status: nextStatus,
@@ -2499,9 +2600,8 @@ export async function updateOrderStatusAdmin(
         statusHistory: updatedHistory,
         createdAt: order.createdAt || serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    }
     await batch.commit();
     await writeAuditLog(actor, 'UPDATE_ORDER_STATUS', 'order', order.id, `تحديث طلب ${order.orderNumber} إلى ${nextStatus}`);
   } catch (error) {
