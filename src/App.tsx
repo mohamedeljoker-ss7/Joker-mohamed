@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminLayout } from './components/admin/AdminLayout';
 import { CartDrawer } from './components/storefront/CartDrawer';
@@ -18,16 +18,72 @@ import {
 } from './components/storefront/StaticPages';
 import { StoreProvider, useStore } from './context/StoreContext';
 
+function isKnownStorefrontPath(path: string): boolean {
+  return (
+    path === '/' ||
+    path.startsWith('/category/') ||
+    path.startsWith('/product/') ||
+    path === '/checkout' ||
+    path.startsWith('/order-success/') ||
+    path === '/track' ||
+    path === '/contact' ||
+    path === '/policies/returns' ||
+    path === '/policies/privacy' ||
+    path === '/policies/terms' ||
+    path === '/payment-return'
+  );
+}
+
 function AppRouter() {
   const { route } = useStore();
   const path = route.split('?')[0].replace(/\/+$/, '') || '/';
+  const knownStorefront = isKnownStorefrontPath(path);
 
-  if (path === '/admin/login') {
-    return <AdminLayout mode="login" secretPath="/admin/login" />;
+  const isDirectAdminRoute = path === '/admin';
+  const skipAdminProbe = knownStorefront || isDirectAdminRoute;
+
+  const [adminRouteCheckedPath, setAdminRouteCheckedPath] = useState<string | null>(null);
+  const [isSecretAdminRoute, setIsSecretAdminRoute] = useState(false);
+
+  useEffect(() => {
+    if (skipAdminProbe) {
+      setIsSecretAdminRoute(false);
+      setAdminRouteCheckedPath(path);
+      return;
+    }
+
+    let cancelled = false;
+    setAdminRouteCheckedPath(null);
+    fetch(`/api/admin/route-access?path=${encodeURIComponent(path)}`)
+      .then((res) => res.json())
+      .then((data: { authorizedPath?: boolean }) => {
+        if (!cancelled) {
+          setIsSecretAdminRoute(Boolean(data?.authorizedPath));
+          setAdminRouteCheckedPath(path);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsSecretAdminRoute(false);
+          setAdminRouteCheckedPath(path);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [path, skipAdminProbe]);
+
+  if (!skipAdminProbe && adminRouteCheckedPath !== path) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#FAFAF9]" dir="rtl">
+        <div className="w-6 h-6 border-2 border-stone-300 border-t-stone-900 rounded-full animate-spin" />
+      </div>
+    );
   }
 
-  if (path === '/admin') {
-    return <AdminLayout mode="dashboard" secretPath="/admin" />;
+  if (isDirectAdminRoute || (!knownStorefront && isSecretAdminRoute)) {
+    return <AdminLayout secretPath={path} />;
   }
 
   let content: React.ReactNode;

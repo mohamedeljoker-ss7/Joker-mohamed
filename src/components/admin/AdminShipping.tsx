@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useStore } from '../../context/StoreContext';
 import {
   ActorContext,
-  getReadableErrorMessage,
   saveShippingRateAdmin,
   saveStoreSettingsAdmin,
   seedAllEgyptianGovernoratesAdmin,
@@ -28,18 +27,10 @@ export function AdminShipping({
   const [active, setActive] = useState(true);
   const [areasText, setAreasText] = useState('');
 
-  useEffect(() => {
-    setFreeThreshold(settings.freeShippingThreshold);
-  }, [settings.freeShippingThreshold]);
-
   const handleSaveThreshold = async () => {
-    try {
-      await saveStoreSettingsAdmin({ ...settings, freeShippingThreshold: Number(freeThreshold) }, actor);
-      notify('تم تحديث الحد الأدنى للشحن المجاني', 'success');
-      await onReload();
-    } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر تحديث حد الشحن المجاني'), 'error');
-    }
+    await saveStoreSettingsAdmin({ ...settings, freeShippingThreshold: Number(freeThreshold) }, actor);
+    notify('تم تحديث الحد الأدنى للشحن المجاني', 'success');
+    await onReload();
   };
 
   const handleEdit = (r: ShippingRate) => {
@@ -63,30 +54,26 @@ export function AdminShipping({
         return { name: (name || '').trim(), cost: Number(c) || cost };
       });
 
-    try {
-      await saveShippingRateAdmin(
-        {
-          id: editing?.id || '',
-          governorateName: govName,
-          governorateNameEn: govNameEn || govName,
-          cost: Number(cost),
-          estimatedDays: days,
-          areas,
-          active,
-          sortOrder: editing ? editing.sortOrder : rates.length + 1,
-        },
-        !editing,
-        actor
-      );
-      notify('تم حفظ تكلفة الشحن بنجاح', 'success');
-      setEditing(null);
-      setGovName('');
-      setGovNameEn('');
-      setAreasText('');
-      await onReload();
-    } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر حفظ تكلفة الشحن'), 'error');
-    }
+    await saveShippingRateAdmin(
+      {
+        id: editing?.id || '',
+        governorateName: govName,
+        governorateNameEn: govNameEn || govName,
+        cost: Number(cost),
+        estimatedDays: days,
+        areas,
+        active,
+        sortOrder: editing ? editing.sortOrder : rates.length + 1,
+      },
+      !editing,
+      actor
+    );
+    notify('تم حفظ تكلفة الشحن بنجاح', 'success');
+    setEditing(null);
+    setGovName('');
+    setGovNameEn('');
+    setAreasText('');
+    await onReload();
   };
 
   return (
@@ -117,13 +104,9 @@ export function AdminShipping({
           <button
             type="button"
             onClick={async () => {
-              try {
-                await seedAllEgyptianGovernoratesAdmin(actor);
-                notify('تمت إضافة/تحديث جميع محافظات مصر (27 محافظة)', 'success');
-                await onReload();
-              } catch (err) {
-                notify(getReadableErrorMessage(err, 'تعذر إضافة المحافظات'), 'error');
-              }
+              await seedAllEgyptianGovernoratesAdmin(actor);
+              notify('تمت إضافة/تحديث جميع محافظات مصر (27 محافظة)', 'success');
+              await onReload();
             }}
             className="px-4 py-2 border border-stone-300 text-xs font-semibold rounded-lg hover:bg-stone-50"
           >

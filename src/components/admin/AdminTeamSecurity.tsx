@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useStore } from '../../context/StoreContext';
-import { ActorContext, getReadableErrorMessage, saveAdminMember } from '../../services/storeService';
+import { ActorContext, saveAdminMember } from '../../services/storeService';
 import {
   AdminMember,
   AdminRole,
@@ -49,7 +49,7 @@ export function AdminTeamSecurity({
       setDisplayName('');
       await onReload();
     } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر حفظ العضو'), 'error');
+      notify(err instanceof Error ? err.message : 'تعذر حفظ العضو', 'error');
     }
   };
 

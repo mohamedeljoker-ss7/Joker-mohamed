@@ -6,7 +6,6 @@ export function Navbar() {
   const {
     route,
     navigate,
-    isStaff,
     settings,
     categories,
     banners,
@@ -260,10 +259,10 @@ export function Navbar() {
               <button
                 type="button"
                 onClick={() => {
-                  navigate(isStaff ? '/admin' : '/admin/login');
+                  navigate('/admin');
                   setMobileMenuOpen(false);
                 }}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 transition-colors"
+                className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-lg bg-stone-900 text-white text-sm font-semibold hover:bg-stone-800 transition-colors"
               >
                 <Shield className="w-4 h-4 shrink-0" />
                 <span>لوحة التحكم</span>

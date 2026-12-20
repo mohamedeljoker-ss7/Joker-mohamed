@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, Printer, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { useStore } from '../../context/StoreContext';
-import { ActorContext, getReadableErrorMessage, updateOrderStatusAdmin } from '../../services/storeService';
+import { ActorContext, updateOrderStatusAdmin } from '../../services/storeService';
 import {
   Order,
   ORDER_STATUS_LABELS,
@@ -81,7 +81,7 @@ export function AdminOrders({
       setSelectedOrder(null);
       await onReload();
     } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر تحديث الطلب'), 'error');
+      notify(err instanceof Error ? err.message : 'تعذر تحديث الطلب', 'error');
     } finally {
       setUpdating(false);
     }

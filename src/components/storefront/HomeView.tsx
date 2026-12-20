@@ -189,7 +189,7 @@ export function HomeView() {
           <div className="bg-white border border-stone-200 rounded-xl p-10 text-center">
             <h3 className="text-lg font-bold text-stone-900 mb-2">لا توجد ملابس منشورة حالياً</h3>
             <p className="text-sm text-stone-600 max-w-md mx-auto mb-6">
-              سيتم عرض تشكيلة الملابس المعتمدة والمتوفرة هنا فور توفرها.
+              يظهر في المتجر فقط قطع الملابس المعتمدة والمنشورة من لوحة تحكم المدير.
             </p>
             <div className="flex items-center justify-center gap-3">
               <button

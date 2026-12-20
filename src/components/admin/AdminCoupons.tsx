@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useStore } from '../../context/StoreContext';
-import { ActorContext, getReadableErrorMessage, saveCouponAdmin } from '../../services/storeService';
+import { ActorContext, saveCouponAdmin } from '../../services/storeService';
 import { Category, Coupon, Product } from '../../types/store';
 
 export function AdminCoupons({
@@ -54,7 +54,7 @@ export function AdminCoupons({
       setSelectedProds([]);
       await onReload();
     } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر حفظ الكوبون'), 'error');
+      notify(err instanceof Error ? err.message : 'تعذر حفظ الكوبون', 'error');
     }
   };
 
@@ -223,12 +223,8 @@ export function AdminCoupons({
                   <button
                     type="button"
                     onClick={async () => {
-                      try {
-                        await saveCouponAdmin({ ...cp, active: !cp.active }, false, actor);
-                        await onReload();
-                      } catch (err) {
-                        notify(getReadableErrorMessage(err, 'تعذر تحديث حالة الكوبون'), 'error');
-                      }
+                      await saveCouponAdmin({ ...cp, active: !cp.active }, false, actor);
+                      await onReload();
                     }}
                     className="px-2.5 py-1 border border-stone-300 rounded font-semibold"
                   >

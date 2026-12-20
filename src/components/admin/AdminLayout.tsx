@@ -36,7 +36,6 @@ import {
   fetchAuditLogsAdmin,
   fetchNotificationsAdmin,
   fetchProductRevisionsAdmin,
-  getReadableErrorMessage,
   markNotificationReadAdmin,
   migrateStoreToApparelOnly,
 } from '../../services/storeService';
@@ -95,13 +94,7 @@ export interface AdminDataBundle {
   admins: AdminMember[];
 }
 
-export function AdminLayout({
-  secretPath,
-  mode = 'dashboard',
-}: {
-  secretPath: string;
-  mode?: 'login' | 'dashboard';
-}) {
+export function AdminLayout({ secretPath }: { secretPath: string }) {
   const {
     user,
     authReady,
@@ -122,17 +115,13 @@ export function AdminLayout({
     settings,
     runInitialSeed,
     refreshStorefront,
-    notify,
   } = useStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showEmailLogin, setShowEmailLogin] = useState(false);
-  const [sessionCheck, setSessionCheck] = useState<{
-    uid: string | null;
-    status: 'idle' | 'checking' | 'done';
-  }>({ uid: null, status: 'idle' });
+  const [verifyingSession, setVerifyingSession] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -154,77 +143,20 @@ export function AdminLayout({
     admins: [],
   });
 
-  const currentUid = user?.uid ?? null;
-  const isCheckingSession = Boolean(
-    user &&
-      !serverVerified &&
-      (signingIn || sessionCheck.uid !== currentUid || sessionCheck.status !== 'done')
-  );
-
-  // Reset session check tracking when user signs out or switches account
-  useEffect(() => {
-    if (!currentUid) {
-      setSessionCheck({ uid: null, status: 'idle' });
-    } else if (sessionCheck.uid && sessionCheck.uid !== currentUid) {
-      setSessionCheck({ uid: currentUid, status: 'idle' });
-    }
-  }, [currentUid, sessionCheck.uid]);
-
-  // Route Guard 1: Redirect unauthenticated visitors from /admin -> /admin/login
-  useEffect(() => {
-    if (mode === 'dashboard' && authReady && !user && !signingIn) {
-      navigate('/admin/login', { replace: true });
-    }
-  }, [mode, authReady, user, signingIn, navigate]);
-
-  // Route Guard 2: Verify Firebase ID Token & Custom Claims / Server Role on the backend
   useEffect(() => {
     if (!authReady || !user || serverVerified || signingIn) return;
-    if (sessionCheck.uid === user.uid && sessionCheck.status === 'done') return;
-
     let active = true;
-    setSessionCheck({ uid: user.uid, status: 'checking' });
+    setVerifyingSession(true);
     verifyCurrentAdminSession(secretPath).finally(() => {
-      if (active) {
-        setSessionCheck({ uid: user.uid, status: 'done' });
-      }
+      if (active) setVerifyingSession(false);
     });
     return () => {
       active = false;
     };
-  }, [
-    authReady,
-    user,
-    serverVerified,
-    signingIn,
-    secretPath,
-    sessionCheck.uid,
-    sessionCheck.status,
-    verifyCurrentAdminSession,
-  ]);
-
-  // Route Guard 3: Redirect authorized admins from /admin/login -> /admin
-  useEffect(() => {
-    if (mode === 'login' && authReady && user && !isCheckingSession && serverVerified && isStaff) {
-      navigate('/admin', { replace: true });
-    }
-  }, [mode, authReady, user, isCheckingSession, serverVerified, isStaff, navigate]);
-
-  // Route Guard 4: Redirect unauthorized signed-in users from /admin -> /admin/login only AFTER verification completes
-  useEffect(() => {
-    if (
-      mode === 'dashboard' &&
-      authReady &&
-      user &&
-      !isCheckingSession &&
-      (!serverVerified || !isStaff)
-    ) {
-      navigate('/admin/login', { replace: true });
-    }
-  }, [mode, authReady, user, isCheckingSession, serverVerified, isStaff, navigate]);
+  }, [authReady, user, serverVerified, signingIn, secretPath, verifyCurrentAdminSession]);
 
   const loadAdminData = async () => {
-    if (!isStaff || !serverVerified) return;
+    if (!isStaff || !hasAdminClaim || !serverVerified) return;
     setLoading(true);
     try {
       const [
@@ -256,9 +188,14 @@ export function AdminLayout({
         isOwnerAdmin || hasPermission('audit.view') ? fetchAuditLogsAdmin().catch(() => []) : Promise.resolve([]),
         fetchAdminsList().catch(() => []),
       ]);
-      const hasSportswear = categories.some(
-        (c) => c.id === 'cat_sportswear' || c.name.trim() === 'ملابس رياضية وكاجوال'
-      );
+      const hasSportswear = categories.some((c) => {
+        const name = c.name.trim();
+        return (
+          c.id === 'cat_sportswear' ||
+          name === 'ملابس رياضية وكاجوال' ||
+          name === 'ملابس رياضيه كاجول'
+        );
+      });
       let finalCategories = categories;
       if (hasSportswear && isOwnerAdmin && user) {
         const migrated = await migrateStoreToApparelOnly({
@@ -292,10 +229,10 @@ export function AdminLayout({
   };
 
   useEffect(() => {
-    if (authReady && user && serverVerified && isStaff) {
+    if (authReady && user && serverVerified && hasAdminClaim && isStaff) {
       loadAdminData();
     }
-  }, [authReady, user, serverVerified, isStaff]);
+  }, [authReady, user, serverVerified, hasAdminClaim, isStaff]);
 
   const reloadAll = async () => {
     await Promise.all([loadAdminData(), refreshStorefront()]);
@@ -309,19 +246,11 @@ export function AdminLayout({
     }
   };
 
-  if (
-    !authReady ||
-    (user && isCheckingSession) ||
-    (mode === 'dashboard' && (!user || !serverVerified || !isStaff))
-  ) {
+  if (!authReady || (user && verifyingSession)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-stone-100" dir="rtl">
         <div className="w-7 h-7 border-2 border-stone-300 border-t-stone-900 rounded-full animate-spin" />
-        <p className="text-sm text-stone-600">
-          {mode === 'dashboard' && authReady && (!user || (!isCheckingSession && (!serverVerified || !isStaff)))
-            ? 'جاري التحويل إلى صفحة تسجيل دخول الإدارة...'
-            : 'جاري التحقق من صلاحيات المدير...'}
-        </p>
+        <p className="text-sm text-stone-600">جاري التحقق من صلاحيات المدير...</p>
       </div>
     );
   }
@@ -399,7 +328,7 @@ export function AdminLayout({
                     autoComplete="username"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@domain.com"
+                    placeholder="admin@example.com"
                     className="w-full pr-10 pl-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
                   />
                 </div>
@@ -464,7 +393,7 @@ export function AdminLayout({
     );
   }
 
-  if (!serverVerified || !isStaff) {
+  if (!hasAdminClaim || !serverVerified || !isStaff) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-stone-950 p-6" dir="rtl">
         <div className="max-w-lg w-full bg-white border border-stone-200 rounded-2xl p-8 space-y-5 text-right shadow-2xl">
@@ -659,12 +588,8 @@ export function AdminLayout({
               <button
                 type="button"
                 onClick={async () => {
-                  try {
-                    await runInitialSeed();
-                    await reloadAll();
-                  } catch (err) {
-                    notify(getReadableErrorMessage(err, 'تعذر تهيئة بيانات المتجر'), 'error');
-                  }
+                  await runInitialSeed();
+                  await reloadAll();
                 }}
                 className="px-3.5 py-1.5 bg-amber-700 text-white text-xs font-semibold rounded-lg hover:bg-amber-800"
               >
@@ -724,12 +649,8 @@ export function AdminLayout({
                         key={n.id}
                         onClick={async () => {
                           if (!n.read) {
-                            try {
-                              await markNotificationReadAdmin(n.id);
-                              await loadAdminData();
-                            } catch (err) {
-                              notify(getReadableErrorMessage(err, 'تعذر تحديث حالة التنبيه'), 'error');
-                            }
+                            await markNotificationReadAdmin(n.id);
+                            await loadAdminData();
                           }
                           if (n.targetType === 'order') setActiveTab('orders');
                           if (n.targetType === 'product' || n.targetType === 'revision') setActiveTab('products');

@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import {
   ActorContext,
   deleteBannerAdmin,
-  getReadableErrorMessage,
   saveBannerAdmin,
   saveStoreSettingsAdmin,
 } from '../../services/storeService';
@@ -23,10 +22,6 @@ export function AdminSettings({
   const [form, setForm] = useState<StoreSettings>(settings);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    setForm(settings);
-  }, [settings]);
-
   const [bTitle, setBTitle] = useState('');
   const [bSubtitle, setBSubtitle] = useState('');
   const [bCta, setBCta] = useState('تسوق الآن');
@@ -42,7 +37,7 @@ export function AdminSettings({
       notify('تم حفظ إعدادات المتجر بنجاح', 'success');
       await onReload();
     } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر حفظ الإعدادات'), 'error');
+      notify(err instanceof Error ? err.message : 'تعذر حفظ الإعدادات', 'error');
     } finally {
       setSaving(false);
     }
@@ -51,30 +46,26 @@ export function AdminSettings({
   const handleAddBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bTitle.trim()) return;
-    try {
-      await saveBannerAdmin(
-        {
-          id: '',
-          title: bTitle,
-          subtitle: bSubtitle,
-          ctaText: bCta,
-          ctaLink: bLink,
-          imageUrl: bImage,
-          placement: bPlacement,
-          sortOrder: banners.length + 1,
-          active: true,
-        },
-        true,
-        actor
-      );
-      notify('تمت إضافة البانر الإعلاني', 'success');
-      setBTitle('');
-      setBSubtitle('');
-      setBImage('');
-      await onReload();
-    } catch (err) {
-      notify(getReadableErrorMessage(err, 'تعذر إضافة البانر الإعلاني'), 'error');
-    }
+    await saveBannerAdmin(
+      {
+        id: '',
+        title: bTitle,
+        subtitle: bSubtitle,
+        ctaText: bCta,
+        ctaLink: bLink,
+        imageUrl: bImage,
+        placement: bPlacement,
+        sortOrder: banners.length + 1,
+        active: true,
+      },
+      true,
+      actor
+    );
+    notify('تمت إضافة البانر الإعلاني', 'success');
+    setBTitle('');
+    setBSubtitle('');
+    setBImage('');
+    await onReload();
   };
 
   return (
@@ -320,12 +311,8 @@ export function AdminSettings({
                   <button
                     type="button"
                     onClick={async () => {
-                      try {
-                        await saveBannerAdmin({ ...b, active: !b.active }, false, actor);
-                        await onReload();
-                      } catch (err) {
-                        notify(getReadableErrorMessage(err, 'تعذر تحديث حالة البانر'), 'error');
-                      }
+                      await saveBannerAdmin({ ...b, active: !b.active }, false, actor);
+                      await onReload();
                     }}
                     className="px-3 py-1 border border-stone-300 rounded font-semibold"
                   >
@@ -334,13 +321,8 @@ export function AdminSettings({
                   <button
                     type="button"
                     onClick={async () => {
-                      try {
-                        await deleteBannerAdmin(b.id, actor);
-                        notify('تم حذف البانر', 'info');
-                        await onReload();
-                      } catch (err) {
-                        notify(getReadableErrorMessage(err, 'تعذر حذف البانر'), 'error');
-                      }
+                      await deleteBannerAdmin(b.id, actor);
+                      await onReload();
                     }}
                     className="p-1 text-red-600"
                   >
