@@ -2175,8 +2175,10 @@ export async function validateCouponForCart(
 
 export async function saveStoreSettingsAdmin(settings: StoreSettings, actor: ActorContext): Promise<void> {
   try {
+    const cleanSettings = { ...(settings as StoreSettings & { id?: string }) };
+    delete cleanSettings.id;
     await setDoc(doc(db, 'storeSettings', 'main'), {
-      ...settings,
+      ...cleanSettings,
       updatedAt: serverTimestamp(),
     });
     await writeAuditLog(actor, 'UPDATE_STORE_SETTINGS', 'storeSettings', 'main', 'تحديث إعدادات المتجر والدفع والشحن');

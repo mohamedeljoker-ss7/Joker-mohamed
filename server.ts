@@ -263,9 +263,12 @@ async function startServer() {
     const isRestV1 =
       Boolean(firestoreCfg.projectId && firestoreCfg.firestoreDatabaseId) &&
       firestoreCfg.projectId !== 'remixed-project-id' &&
-      urlPath.startsWith(
+      (urlPath.startsWith(
         `/v1/projects/${firestoreCfg.projectId}/databases/${firestoreCfg.firestoreDatabaseId}`
-      );
+      ) ||
+        urlPath.startsWith(
+          `/v1/projects/${encodeURIComponent(firestoreCfg.projectId)}/databases/${encodeURIComponent(firestoreCfg.firestoreDatabaseId)}`
+        ));
     const isIdentityToolkit = urlPath.startsWith('/__firebase_auth/identitytoolkit/');
     const isSecureToken = urlPath.startsWith('/__firebase_auth/securetoken/');
 

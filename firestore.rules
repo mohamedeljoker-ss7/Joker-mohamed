@@ -44,7 +44,9 @@ service cloud.firestore {
     }
 
     function isOwnerEmail() {
-      return isVerified() && request.auth.token.email == 'mhmdbdaltwabalsdawyaljwkr@gmail.com';
+      return isVerified()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'mhmdbdaltwabalsdawyaljwkr@gmail.com';
     }
 
     function adminDoc() {
