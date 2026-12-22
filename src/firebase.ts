@@ -1,5 +1,11 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  inMemoryPersistence,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -42,13 +48,23 @@ function initLiteDb() {
   }
 }
 
+function initAuth() {
+  try {
+    return initializeAuth(app, {
+      persistence: [
+        indexedDBLocalPersistence,
+        browserLocalPersistence,
+        inMemoryPersistence,
+      ],
+    });
+  } catch {
+    return getAuth(app);
+  }
+}
+
 export const db = initDb();
 export const liteDb = initLiteDb();
-export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({
-  prompt: 'select_account',
-});
+export const auth = initAuth();
 export const storage = getStorage(app);
 
 export enum OperationType {
@@ -108,12 +124,14 @@ export async function testConnection(): Promise<boolean> {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.toLowerCase().includes('the client is offline')
-    ) {
-      console.error('Please check your Firebase configuration.');
-      return false;
+    if (error instanceof Error) {
+      const msg = error.message.toLowerCase();
+      if (msg.includes('the client is offline')) {
+        console.error(
+          `Firestore connection failed for project "${firebaseConfig.projectId}" (database "${firebaseConfig.firestoreDatabaseId}"). Make sure Cloud Firestore is created and enabled in Firebase Console. Details: ${error.message}`
+        );
+        return false;
+      }
     }
     return true;
   }

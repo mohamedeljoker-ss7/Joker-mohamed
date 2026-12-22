@@ -104,8 +104,8 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
     serverVerified,
     adminMember,
     hasPermission,
-    signInWithGoogle,
     signInAdmin,
+    resendVerificationEmail,
     verifyCurrentAdminSession,
     signingIn,
     authError,
@@ -120,7 +120,6 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [verifyingSession, setVerifyingSession] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -268,7 +267,7 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
                 تسجيل دخول المدير
               </h1>
               <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                الدخول مخصص لحساب Google المصرح له بإدارة المتجر
+                سجّل دخولك بالبريد الإلكتروني وكلمة المرور لإدارة المتجر
               </p>
             </div>
           </div>
@@ -288,88 +287,61 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={() => signInWithGoogle(secretPath)}
-            className="w-full py-3 px-4 bg-stone-900 text-white text-sm font-semibold rounded-xl hover:bg-stone-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-3"
-          >
-            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#EA4335"
-                d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-2H12z"
-              />
-            </svg>
-            <span>{signingIn ? 'جاري التحقق والدخول...' : 'تسجيل الدخول بحساب Google'}</span>
-          </button>
+          <form onSubmit={handleLoginSubmit} className="space-y-4 text-right">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                البريد الإلكتروني للمدير
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="email"
+                  required
+                  dir="ltr"
+                  autoComplete="username"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="admin@example.com"
+                  className="w-full pr-10 pl-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+                />
+              </div>
+            </div>
 
-          <div className="text-center">
+            <div>
+              <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                كلمة المرور
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  dir="ltr"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full pr-10 pl-10 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
             <button
-              type="button"
-              onClick={() => setShowEmailLogin((v) => !v)}
-              className="text-xs text-stone-500 hover:text-stone-800 underline underline-offset-4"
+              type="submit"
+              disabled={signingIn}
+              className="w-full py-3 bg-stone-900 text-white text-sm font-semibold rounded-xl hover:bg-stone-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
             >
-              {showEmailLogin ? 'إخفاء الدخول بالبريد وكلمة المرور' : 'الدخول بالبريد وكلمة المرور'}
+              {signingIn ? 'جاري التحقق والدخول...' : 'تسجيل الدخول'}
             </button>
-          </div>
-
-          {showEmailLogin && (
-            <form onSubmit={handleLoginSubmit} className="space-y-4 text-right pt-2 border-t border-stone-100">
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                  البريد الإلكتروني للمدير
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="email"
-                    required
-                    dir="ltr"
-                    autoComplete="username"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="admin@example.com"
-                    className="w-full pr-10 pl-3.5 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                  كلمة المرور
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-stone-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    dir="ltr"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className="w-full pr-10 pl-10 py-2.5 bg-stone-50 border border-stone-300 rounded-xl text-sm text-stone-900 focus:outline-none focus:border-stone-900 focus:bg-white transition-colors"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
-                    aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={signingIn}
-                className="w-full py-2.5 bg-stone-800 text-white text-sm font-semibold rounded-xl hover:bg-stone-700 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
-              >
-                {signingIn ? 'جاري التحقق...' : 'دخول بالبريد وكلمة المرور'}
-              </button>
-            </form>
-          )}
+          </form>
 
           <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-4">
             <button
@@ -415,22 +387,15 @@ export function AdminLayout({ secretPath }: { secretPath: string }) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={() => signInWithGoogle(secretPath)}
-              className="px-5 py-2.5 bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold rounded-lg disabled:opacity-60"
-            >
-              {signingIn ? 'جاري التبديل...' : 'تبديل الحساب والدخول بـ Google'}
-            </button>
-            <a
-              href={secretPath}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2.5 border border-stone-300 text-stone-800 text-sm font-semibold rounded-lg hover:bg-stone-50"
-            >
-              فتح في نافذة جديدة
-            </a>
+            {!user.emailVerified && (
+              <button
+                type="button"
+                onClick={resendVerificationEmail}
+                className="px-5 py-2.5 bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold rounded-lg"
+              >
+                إعادة إرسال رابط التفعيل
+              </button>
+            )}
             <button
               type="button"
               onClick={logout}
