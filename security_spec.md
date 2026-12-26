@@ -1,23 +1,21 @@
-# Security Specification & Red-Team Invariants
+# Security Specification & Red-Team Invariants (Firebase Firestore)
 
 ## 1. Data Invariants
-1. **Product Approval Gate**: No product with `status != 'published'` is readable by unauthenticated visitors or non-staff users. Staff without `products.approve` permission can only create/edit products into `draft` or `pending_review`.
-2. **Published Product Revision Isolation**: A `published` product cannot be edited in-place by non-approving staff. Pending edits must be written to `productRevisions` (`status: 'pending_review'`) and only merge into `products` upon explicit approval by an Owner Admin or `products.approve` holder.
-3. **Price & Total Integrity**: `orderItems` creation validates `unitPrice` directly against `products/{productId}.salePrice` or `productVariants/{variantId}.salePrice` in Firestore rules, and `orders` creation enforces `status == 'new'`, `paymentStatus == 'unpaid'`, and `total == subtotal - discount + shippingCost + codFee`.
-4. **PII Isolation**: `orders`, `customers`, `payments`, `refunds`, and `auditLogs` cannot be listed or read by unauthenticated visitors or unrelated users. Guest order tracking uses a dedicated non-PII `orderTracking/{orderNumber_phoneDigits}` projection with `allow list: if false`.
-5. **Privilege Escalation Prevention**: Regular users cannot create or modify `/admins/{uid}`, `/roles/{roleId}`, or `/permissions/{permId}`. Only `owner_admin` (verified via Firebase Custom Claim `request.auth.token.admin == true`) can manage staff roles.
-6. **Immutable Audit Trail**: `auditLogs` enforces `actorUid == request.auth.uid`, `createdAt == request.time`, and forbids client-side updates or deletes.
+1. **Product Approval Gate**: Unauthenticated and non-staff users can only read `products` where `status == 'published'` and `variants` where `active == true && isPublished == true`.
+2. **RBAC Admin Authority**: Admin access is strictly derived from `admins/{request.auth.uid}` (`active == true`) or the bootstrapped verified owner emails (`mhmdbdaltwabalsdawy7@gmail.com`, `mhmdbdaltwabalsdawyaljwkr@gmail.com` with `request.auth.token.email_verified == true`). Customers cannot write to `admins/{uid}`.
+3. **Order Integrity**: Order creation enforces `status == 'new'`, `paymentStatus == 'unpaid'`, non-negative amounts, `total == subtotal - discount + shippingCost + codFee`, and `createdAt == request.time`. Signed-in orders must match `request.auth.uid`.
+4. **PII & Enumeration Protection**: Customers can only read/list their own orders (`resource.data.userId == request.auth.uid`), profile (`users/{uid}/private/profile`), addresses (`users/{uid}/addresses/{id}`), and notifications (`users/{uid}/notifications/{id}`). `coupons` and `order_tracking` disallow `list` for non-admins to prevent scraping.
+5. **Immutable Audit Trail**: `audit_logs` enforces `actorUid == request.auth.uid`, `createdAt == request.time`, and forbids client-side updates and deletes.
+6. **Review Moderation**: Reviews created by signed-in users must have `approved == false`, `verifiedPurchase == false`, `userId == request.auth.uid`, and `rating` in `[1, 5]`. Only admins can approve or delete reviews.
 
-## 2. The "Dirty Dozen" Adversarial Payloads
-1. **Unverified / Non-Claim Admin Spoof**: Auth token without `admin: true` Custom Claim attempting to read `/orders` or write `/products`. -> `PERMISSION_DENIED`.
-2. **Self-Assigned Admin Escalation**: Authenticated regular user writing `/admins/{uid}` with `role: "owner_admin"`. -> `PERMISSION_DENIED`.
-3. **Unapproved Product Direct Publish**: Staff member without `products.approve` creating `/products/p1` with `status: "published"`. -> `PERMISSION_DENIED`.
-4. **Unapproved Product Read Leak**: Anonymous visitor attempting `get` or `list` on `/products` where `status == "draft"` or `"pending_review"`. -> `PERMISSION_DENIED`.
-5. **Published Product Direct Tamper**: Staff member without `products.approve` updating a `published` product directly instead of creating a `productRevision`. -> `PERMISSION_DENIED`.
-6. **Browser Price Tampering on Order Item**: Guest submitting `/orderItems/i1` with `unitPrice: 1` when `products/p1.salePrice == 650`. -> `PERMISSION_DENIED`.
-7. **Spoofed Paid Order Creation**: Guest creating `/orders/o1` with `paymentStatus: "paid"` or `status: "delivered"`. -> `PERMISSION_DENIED`.
-8. **Customer PII Enumeration**: Anonymous or non-staff user calling `list` on `/customers` or `/orders`. -> `PERMISSION_DENIED`.
-9. **Tracking Enumeration**: Anonymous user calling `list` on `/orderTracking`. -> `PERMISSION_DENIED`.
-10. **Shadow Field Injection**: Writing `/categories/c1` with an extra unknown field `isBackdoor: true`. -> `PERMISSION_DENIED`.
-11. **Path ID Poisoning**: Creating `/orders/../../etc/passwd` or a 500-char document ID. -> `PERMISSION_DENIED`.
-12. **Audit Log Deletion / Forgery**: Staff member attempting to delete `/auditLogs/log1` or forge `actorUid` of another admin. -> `PERMISSION_DENIED`.
+## 2. Adversarial Scenarios Covered
+- Unverified email claiming bootstrapped admin address -> `PERMISSION_DENIED`.
+- Customer writing `/admins/{uid}` to self-escalate -> `PERMISSION_DENIED`.
+- Guest reading draft/pending product -> `PERMISSION_DENIED`.
+- Guest creating order with `paymentStatus: "paid"` or manipulated `total` -> `PERMISSION_DENIED`.
+- Guest listing `/orders`, `/coupons`, `/order_tracking`, `/payments`, `/audit_logs` -> `PERMISSION_DENIED`.
+- Customer reading or modifying another customer's profile, addresses, or notifications -> `PERMISSION_DENIED`.
+- User updating unrelated fields on personal notifications (only `read` allowed) -> `PERMISSION_DENIED`.
+- Admin deleting or editing `audit_logs` -> `PERMISSION_DENIED`.
+- Path ID poisoning / invalid document IDs -> `PERMISSION_DENIED`.
+- Unknown catch-all paths -> `PERMISSION_DENIED`.

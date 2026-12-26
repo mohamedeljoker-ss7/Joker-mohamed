@@ -313,16 +313,48 @@ export interface RefundRecord {
   updatedAt?: unknown;
 }
 
+export interface CustomerProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  phone: string;
+  altPhone: string;
+  avatarUrl: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CustomerAddress {
+  id: string;
+  userId: string;
+  label: string;
+  recipientName: string;
+  phone: string;
+  altPhone: string;
+  governorateId: string;
+  governorateName: string;
+  city: string;
+  streetAddress: string;
+  isDefault: boolean;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface NotificationItem {
   id: string;
   type:
     | 'new_order'
+    | 'order_confirmed'
+    | 'order_preparing'
+    | 'order_shipped'
+    | 'order_delivered'
     | 'product_submitted'
     | 'product_edited'
     | 'low_stock'
     | 'payment_success'
     | 'payment_failed'
-    | 'order_cancelled';
+    | 'order_cancelled'
+    | 'promotion';
   title: string;
   message: string;
   targetId: string;

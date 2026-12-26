@@ -1,71 +1,30 @@
-import { getApp, getApps, initializeApp } from 'firebase/app';
-import {
-  browserLocalPersistence,
-  getAuth,
-  indexedDBLocalPersistence,
-  initializeAuth,
-  inMemoryPersistence,
-} from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-  initializeFirestore,
-} from 'firebase/firestore';
-import {
-  getFirestore as getLiteFirestore,
-  initializeFirestore as initializeLiteFirestore,
-} from 'firebase/firestore/lite';
-import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../firebase-applet-config.json';
+import { initializeApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
-const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+export const FIREBASE_PROJECT_ID = 'joker-store-a9ff9';
 
-function initDb() {
-  try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalAutoDetectLongPolling: true,
-        ignoreUndefinedProperties: true,
-      },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-}
+const firebaseConfig = {
+  apiKey: 'AIzaSyAjZpmEie8b-8MQHPfY94o60ybcvJN6ruw',
+  authDomain: 'joker-store-a9ff9.firebaseapp.com',
+  projectId: 'joker-store-a9ff9',
+  storageBucket: 'joker-store-a9ff9.firebasestorage.app',
+  messagingSenderId: '29780863680',
+  appId: '1:29780863680:web:7377bb53a7ace2bee05b25',
+};
 
-function initLiteDb() {
-  try {
-    return initializeLiteFirestore(
-      app,
-      { ignoreUndefinedProperties: true },
-      firebaseConfig.firestoreDatabaseId
-    );
-  } catch {
-    return getLiteFirestore(app, firebaseConfig.firestoreDatabaseId);
-  }
-}
+export const BOOTSTRAPPED_OWNER_EMAILS = [
+  'mhmdbdaltwabalsdawy7@gmail.com',
+  'mhmdbdaltwabalsdawyaljwkr@gmail.com',
+];
 
-function initAuth() {
-  try {
-    return initializeAuth(app, {
-      persistence: [
-        indexedDBLocalPersistence,
-        browserLocalPersistence,
-        inMemoryPersistence,
-      ],
-    });
-  } catch {
-    return getAuth(app);
-  }
-}
+const app = initializeApp(firebaseConfig);
+export const auth = getAuth(app);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const db = initDb();
-export const liteDb = initLiteDb();
-export const auth = initAuth();
-export const storage = getStorage(app);
+// Connects to the user-provided Firebase project's (default) Firestore database
+export const db = getFirestore(app);
 
 export enum OperationType {
   CREATE = 'create',
@@ -81,14 +40,16 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
+    userId: string | undefined;
+    email: string | null | undefined;
+    emailVerified: boolean | undefined;
+    isAnonymous: boolean | undefined;
+    tenantId: string | null | undefined;
+    providerInfo: {
+      providerId: string;
+      displayName: string | null;
+      email: string | null;
+      photoUrl: string | null;
     }[];
   };
 }
@@ -101,42 +62,35 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid ?? null,
-      email: auth.currentUser?.email ?? null,
-      emailVerified: auth.currentUser?.emailVerified ?? null,
-      isAnonymous: auth.currentUser?.isAnonymous ?? null,
-      tenantId: auth.currentUser?.tenantId ?? null,
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        auth.currentUser?.providerData.map((provider) => ({
           providerId: provider.providerId,
+          displayName: provider.displayName,
           email: provider.email,
-        })) ?? [],
+          photoUrl: provider.photoURL,
+        })) || [],
     },
     operationType,
     path,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
 }
 
-export async function testConnection(): Promise<boolean> {
+export async function testConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
   } catch (error) {
-    if (error instanceof Error) {
-      const msg = error.message.toLowerCase();
-      if (msg.includes('the client is offline')) {
-        console.error(
-          `Firestore connection failed for project "${firebaseConfig.projectId}" (database "${firebaseConfig.firestoreDatabaseId}"). Make sure Cloud Firestore is created and enabled in Firebase Console. Details: ${error.message}`
-        );
-        return false;
-      }
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
     }
-    return true;
+    // Skip logging for other errors (e.g. permission-denied), as that proves connectivity works
   }
 }
 
-if (typeof window !== 'undefined') {
-  testConnection();
-}
+void testConnection();

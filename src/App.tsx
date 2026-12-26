@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AdminLayout } from './components/admin/AdminLayout';
+import { AccountView } from './components/storefront/AccountView';
 import { CartDrawer } from './components/storefront/CartDrawer';
 import { CategoryCatalogView } from './components/storefront/CategoryCatalogView';
 import { CheckoutView } from './components/storefront/CheckoutView';
@@ -26,6 +27,7 @@ function isKnownStorefrontPath(path: string): boolean {
     path === '/checkout' ||
     path.startsWith('/order-success/') ||
     path === '/track' ||
+    path === '/account' ||
     path === '/contact' ||
     path === '/policies/returns' ||
     path === '/policies/privacy' ||
@@ -102,6 +104,8 @@ function AppRouter() {
     content = <OrderSuccessView orderNumber={orderNumber} />;
   } else if (path === '/track') {
     content = <OrderTrackingView />;
+  } else if (path === '/account') {
+    content = <AccountView />;
   } else if (path === '/contact') {
     content = <ContactView />;
   } else if (path === '/policies/returns') {

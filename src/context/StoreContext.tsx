@@ -1,17 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
-  User,
+  updateProfile,
+  User as FirebaseUser,
 } from 'firebase/auth';
-import { auth } from '../firebase';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { auth, BOOTSTRAPPED_OWNER_EMAILS, db, googleProvider } from '../firebase';
 import {
   DEFAULT_STORE_SETTINGS,
   fetchStorefrontBundle,
   initializeStoreIfEmpty,
-  migrateStoreToApparelOnly,
   syncSignedInUserAndAdmin,
 } from '../services/storeService';
 import {
@@ -25,7 +29,12 @@ import {
   StoreSettings,
 } from '../types/store';
 
-export const OWNER_ADMIN_EMAIL = 'mhmdbdaltwabalsdawyaljwkr@gmail.com';
+export interface AppUser {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+}
 
 interface ToastMessage {
   id: number;
@@ -36,7 +45,7 @@ interface ToastMessage {
 interface StoreContextValue {
   route: string;
   navigate: (to: string) => void;
-  user: User | null;
+  user: AppUser | null;
   authReady: boolean;
   adminMember: AdminMember | null;
   isOwnerAdmin: boolean;
@@ -44,13 +53,20 @@ interface StoreContextValue {
   hasAdminClaim: boolean;
   serverVerified: boolean;
   hasPermission: (perm: string) => boolean;
+  signInWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  signInAdminGoogle: (secretPath: string) => Promise<boolean>;
   signInAdmin: (email: string, password: string, secretPath: string) => Promise<boolean>;
+  signInCustomer: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  signUpCustomer: (fullName: string, email: string, password: string) => Promise<{ ok: boolean; error?: string; needsConfirmation?: boolean }>;
+  requestPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   resendVerificationEmail: () => Promise<void>;
   verifyCurrentAdminSession: (secretPath: string) => Promise<boolean>;
   signingIn: boolean;
   authError: string | null;
   clearAuthError: () => void;
   logout: () => Promise<void>;
+  unreadUserNotifications: number;
+  setUnreadUserNotifications: (count: number) => void;
   settings: StoreSettings;
   categories: Category[];
   banners: Banner[];
@@ -75,12 +91,58 @@ interface StoreContextValue {
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
-
 const CART_STORAGE_KEY = 'dar_tijara_cart_v1';
+
+function toAppUser(raw: FirebaseUser | null): AppUser | null {
+  if (!raw) return null;
+  return {
+    uid: raw.uid,
+    email: raw.email || '',
+    displayName: raw.displayName || raw.email?.split('@')[0] || 'مستخدم',
+    emailVerified: Boolean(raw.emailVerified),
+  };
+}
+
+function mapFirebaseAuthError(err: unknown): string {
+  const code = typeof err === 'object' && err && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'قام المتصفح بحظر نافذة تسجيل الدخول. استخدم زر "فتح في نافذة جديدة" أو اسمح بالنوافذ المنبثقة.';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'هذا النطاق غير مضاف بعد ضمن النطاقات المصرح بها في إعدادات Firebase Authentication.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في Firebase حالياً. يمكنك استخدام الدخول بحساب Google مباشرة.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'هذا البريد الإلكتروني مسجل بالفعل.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'كلمة المرور يجب أن لا تقل عن 6 أحرف.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'محاولات دخول كثيرة جداً. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'تعذر الاتصال بخادم Firebase. تحقق من اتصال الإنترنت.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'هذا الحساب معطل داخل Firebase Authentication.';
+  }
+  return code
+    ? `تعذر إتمام تسجيل الدخول (${code}). يرجى المحاولة مرة أخرى.`
+    : 'تعذر إتمام تسجيل الدخول. يرجى المحاولة مرة أخرى.';
+}
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [route, setRoute] = useState<string>(() => window.location.pathname || '/');
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [adminMember, setAdminMember] = useState<AdminMember | null>(null);
   const [hasAdminClaim, setHasAdminClaim] = useState(false);
@@ -88,6 +150,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const signingInFlowRef = useRef(false);
+  const popupLockRef = useRef(false);
 
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -107,6 +170,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   });
   const [cartOpen, setCartOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [unreadUserNotifications, setUnreadUserNotifications] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const notify = useCallback((text: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -155,66 +219,94 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refreshStorefront();
+    void refreshStorefront();
   }, [refreshStorefront]);
 
+  // Firebase Auth state listener
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
-      setUser(firebaseUser);
-      if (!signingInFlowRef.current) {
-        setServerVerified(false);
-      }
-      if (firebaseUser) {
-        try {
-          const tokenResult = await firebaseUser.getIdTokenResult();
-          const claimAdmin =
-            tokenResult.claims.admin === true || tokenResult.claims.role === 'owner_admin';
-          const isPrimaryOwner =
-            Boolean(firebaseUser.emailVerified) &&
-            (firebaseUser.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
-          const authorizedAdmin = claimAdmin || isPrimaryOwner;
-          setHasAdminClaim(authorizedAdmin);
-
-          if (authorizedAdmin && !signingInFlowRef.current) {
-            const member = await syncSignedInUserAndAdmin();
-            setAdminMember(member);
-            if (firebaseUser.email) {
-              const actor = {
-                uid: firebaseUser.uid,
-                email: firebaseUser.email,
-                displayName: firebaseUser.displayName || 'المدير الرئيسي',
-              };
-              const [seeded, migrated] = await Promise.all([
-                initializeStoreIfEmpty(actor).catch(() => false),
-                migrateStoreToApparelOnly(actor).catch(() => false),
-              ]);
-              if (seeded || migrated) {
-                await refreshStorefront();
-              }
-            }
-          } else if (!authorizedAdmin) {
-            setAdminMember(null);
-          }
-        } catch {
-          setHasAdminClaim(false);
-          setAdminMember(null);
-        }
+    let mounted = true;
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!mounted) return;
+      const appUser = toAppUser(fbUser);
+      setUser(appUser);
+      if (!signingInFlowRef.current) setServerVerified(false);
+      if (fbUser) {
+        const member = await syncSignedInUserAndAdmin().catch(() => null);
+        if (!mounted) return;
+        setAdminMember(member);
+        setHasAdminClaim(Boolean(member?.active));
+        setServerVerified(Boolean(member?.active));
       } else {
-        setHasAdminClaim(false);
         setAdminMember(null);
+        setHasAdminClaim(false);
+        setServerVerified(false);
       }
       setAuthReady(true);
     });
-    return unsub;
-  }, [refreshStorefront]);
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
 
-  const isOwnerAdmin = Boolean(
-    user &&
-      (hasAdminClaim ||
-        (user.emailVerified && adminMember?.active && adminMember.role === 'owner_admin'))
-  );
+  // Firestore real-time admin notification listener (gated on authReady && admin)
+  useEffect(() => {
+    if (!authReady || !adminMember?.active) return;
+    let firstSnapshot = true;
+    const q = query(collection(db, 'notifications'), where('read', '==', false), limit(30));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        if (firstSnapshot) {
+          firstSnapshot = false;
+          return;
+        }
+        snap.docChanges().forEach((change) => {
+          if (change.type === 'added') {
+            const title = String(change.doc.data()?.title || 'إشعار جديد');
+            notify(title, 'info');
+          }
+        });
+      },
+      () => {
+        // Ignore transient permission errors during sign-out
+      }
+    );
+    return () => unsub();
+  }, [authReady, adminMember?.active, notify]);
 
-  const isStaff = Boolean(isOwnerAdmin || (user && user.emailVerified && adminMember?.active));
+  // Firestore real-time user notification counter & live toast
+  useEffect(() => {
+    if (!authReady || !user?.uid) {
+      setUnreadUserNotifications(0);
+      return;
+    }
+    let firstSnapshot = true;
+    const q = query(collection(db, 'users', user.uid, 'notifications'), where('read', '==', false), limit(50));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setUnreadUserNotifications(snap.size);
+        if (firstSnapshot) {
+          firstSnapshot = false;
+          return;
+        }
+        snap.docChanges().forEach((change) => {
+          if (change.type === 'added') {
+            const title = String(change.doc.data()?.title || 'إشعار جديد');
+            notify(title, 'info');
+          }
+        });
+      },
+      () => {
+        setUnreadUserNotifications(0);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user?.uid, notify]);
+
+  const isOwnerAdmin = Boolean(user && adminMember?.active && adminMember.role === 'owner_admin');
+  const isStaff = Boolean(user && adminMember?.active);
 
   const hasPermission = useCallback(
     (perm: string) => {
@@ -225,259 +317,226 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isOwnerAdmin, isStaff, adminMember]
   );
 
-  const clearAuthError = useCallback(() => {
-    setAuthError(null);
-  }, []);
+  const clearAuthError = useCallback(() => setAuthError(null), []);
 
-  const verifyCurrentAdminSession = useCallback(
-    async (secretPath: string): Promise<boolean> => {
-      if (signingInFlowRef.current) return false;
-      const current = auth.currentUser;
-      if (!current) {
-        setServerVerified(false);
-        return false;
-      }
-      try {
-        const tokenResult = await current.getIdTokenResult(false);
-        const claimAdmin =
-          tokenResult.claims.admin === true || tokenResult.claims.role === 'owner_admin';
-        const isPrimaryOwner =
-          Boolean(current.emailVerified) &&
-          (current.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
-        const authorizedAdmin = claimAdmin || isPrimaryOwner;
-        setHasAdminClaim(authorizedAdmin);
-
-        if (!authorizedAdmin) {
-          setServerVerified(false);
-          setAuthError(
-            `الحساب الحالي (${current.email || 'غير معروف'}) غير مصرح له بدخول لوحة التحكم. الدخول مخصص لحساب المدير المصرح له.`
-          );
-          return false;
-        }
-
-        const res = await fetch('/api/admin/verify-session', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${tokenResult.token}`,
-          },
-          body: JSON.stringify({ path: secretPath }),
-        });
-
-        const payload = (await res.json().catch(() => ({}))) as {
-          authorized?: boolean;
-          error?: string;
-        };
-
-        if (!res.ok || !payload.authorized) {
-          setServerVerified(false);
-          setAuthError(
-            payload.error || 'تعذر التحقق من صلاحية المدير على الخادم.'
-          );
-          return false;
-        }
-
-        setServerVerified(true);
-        setAuthError(null);
-        return true;
-      } catch {
-        setServerVerified(false);
-        setAuthError('تعذر الاتصال بخادم التحقق من الجلسة الإدارية.');
-        return false;
-      }
-    },
-    []
-  );
-
-  const resendVerificationEmail = useCallback(async (): Promise<void> => {
-    const current = auth.currentUser;
-    if (!current || current.emailVerified) return;
+  const resendVerificationEmail = useCallback(async () => {
+    if (!auth.currentUser) return;
     try {
-      await sendEmailVerification(current);
-      notify('تم إرسال رابط تفعيل البريد الإلكتروني. يرجى فتح بريدك ثم إعادة تسجيل الدخول.', 'success');
+      await sendEmailVerification(auth.currentUser);
+      notify('تم إرسال رابط تفعيل البريد الإلكتروني.', 'success');
     } catch {
-      notify('تعذر إرسال رابط التفعيل الآن. يرجى المحاولة بعد قليل.', 'error');
+      notify('تعذر إعادة إرسال رابط التفعيل الآن.', 'error');
     }
   }, [notify]);
 
-  const signInAdmin = useCallback(
-    async (email: string, password: string, secretPath: string): Promise<boolean> => {
-      if (signingIn) return false;
-      const cleanEmail = email.trim();
-      if (!cleanEmail || !password) {
-        const msg = 'يرجى إدخال البريد الإلكتروني وكلمة المرور.';
-        setAuthError(msg);
-        return false;
+  const verifyCurrentAdminSession = useCallback(async (_secretPath: string): Promise<boolean> => {
+    if (signingInFlowRef.current) return false;
+    if (!auth.currentUser) {
+      setServerVerified(false);
+      return false;
+    }
+    const member = await syncSignedInUserAndAdmin().catch(() => null);
+    if (!member?.active) {
+      setAdminMember(null);
+      setHasAdminClaim(false);
+      setServerVerified(false);
+      const emailLower = (auth.currentUser.email || '').toLowerCase();
+      if (BOOTSTRAPPED_OWNER_EMAILS.includes(emailLower) && !auth.currentUser.emailVerified) {
+        setAuthError(
+          'تم التحقق من كلمة المرور بنجاح، ولكن يجب تفعيل البريد الإلكتروني أولاً لدخول لوحة التحكم. اضغط "إعادة إرسال رابط التفعيل" ثم افتح الرابط من بريدك (أو استخدم دخول Google).'
+        );
+      } else {
+        setAuthError('هذا الحساب لا يملك صلاحية الإدارة.');
       }
+      return false;
+    }
+    setAdminMember(member);
+    setHasAdminClaim(true);
+    setServerVerified(true);
+    setAuthError(null);
+    return true;
+  }, []);
 
+  const signInWithGoogle = useCallback(async () => {
+    if (popupLockRef.current) {
+      return { ok: false, error: 'عملية تسجيل الدخول قيد التنفيذ بالفعل.' };
+    }
+    popupLockRef.current = true;
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      notify('تم تسجيل الدخول بحساب Google بنجاح', 'success');
+      return { ok: true };
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      setAuthError(msg);
+      return { ok: false, error: msg };
+    } finally {
+      popupLockRef.current = false;
+      setSigningIn(false);
+    }
+  }, [notify]);
+
+  const signInAdminGoogle = useCallback(
+    async (_secretPath: string): Promise<boolean> => {
+      if (popupLockRef.current) return false;
+      popupLockRef.current = true;
       signingInFlowRef.current = true;
       setSigningIn(true);
       setAuthError(null);
-
       try {
-        const credCheckRes = await fetch('/api/admin/verify-credentials', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: cleanEmail, password, path: secretPath }),
-        });
-
-        const credCheckData = (await credCheckRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          error?: string;
-        };
-
-        if (!credCheckRes.ok || !credCheckData.ok) {
-          const msg = credCheckData.error || 'بيانات الدخول غير صحيحة.';
+        const cred = await signInWithPopup(auth, googleProvider);
+        const member = await syncSignedInUserAndAdmin();
+        if (!member?.active) {
+          setAdminMember(null);
+          setHasAdminClaim(false);
+          setServerVerified(false);
+          const msg = `الحساب (${cred.user.email || ''}) غير مصرح له بدخول لوحة التحكم.`;
           setAuthError(msg);
           notify(msg, 'error');
           return false;
         }
+        setUser(toAppUser(cred.user));
+        setAdminMember(member);
+        setHasAdminClaim(true);
+        setServerVerified(true);
+        notify('تم تسجيل دخول المدير بنجاح', 'success');
+        return true;
+      } catch (err) {
+        const msg = mapFirebaseAuthError(err);
+        setAuthError(msg);
+        notify(msg, 'error');
+        return false;
+      } finally {
+        popupLockRef.current = false;
+        signingInFlowRef.current = false;
+        setSigningIn(false);
+      }
+    },
+    [notify]
+  );
 
-        const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, password);
-        const tokenResult = await userCredential.user.getIdTokenResult(true);
-        const claimAdmin =
-          tokenResult.claims.admin === true || tokenResult.claims.role === 'owner_admin';
-        const isOwnerEmailMatch =
-          (userCredential.user.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
-        const isPrimaryOwner = Boolean(userCredential.user.emailVerified) && isOwnerEmailMatch;
-
-        if (!claimAdmin && !isPrimaryOwner) {
-          if (isOwnerEmailMatch && !userCredential.user.emailVerified) {
-            await sendEmailVerification(userCredential.user).catch(() => undefined);
+  const signInAdmin = useCallback(
+    async (email: string, password: string, _secretPath: string): Promise<boolean> => {
+      if (signingIn || popupLockRef.current) return false;
+      signingInFlowRef.current = true;
+      setSigningIn(true);
+      setAuthError(null);
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        const member = await syncSignedInUserAndAdmin();
+        if (!member?.active) {
+          const emailLower = (cred.user.email || '').toLowerCase();
+          if (BOOTSTRAPPED_OWNER_EMAILS.includes(emailLower) && !cred.user.emailVerified) {
+            setUser(toAppUser(cred.user));
+            setAdminMember(null);
             setHasAdminClaim(false);
             setServerVerified(false);
-            setAdminMember(null);
             const msg =
-              'يجب تفعيل بريد المدير أولاً. تم إرسال رابط تفعيل إلى بريدك الإلكتروني — افتحه ثم اضغط تسجيل الدخول مرة أخرى.';
+              'بريد المدير غير مفعّل بعد داخل Firebase. اضغط "إعادة إرسال رابط التفعيل" وافتح الرابط من بريدك ثم أعد الدخول، أو استخدم زر دخول Google.';
             setAuthError(msg);
             notify(msg, 'info');
             return false;
           }
           await signOut(auth);
+          setAdminMember(null);
           setHasAdminClaim(false);
           setServerVerified(false);
-          setAdminMember(null);
-          const msg = 'هذا الحساب لا يملك صلاحية المدير.';
+          const msg = 'هذا الحساب غير مصرح له بدخول لوحة التحكم.';
           setAuthError(msg);
           notify(msg, 'error');
           return false;
         }
-
-        const sessionRes = await fetch('/api/admin/verify-session', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${tokenResult.token}`,
-          },
-          body: JSON.stringify({ path: secretPath }),
-        });
-
-        const sessionData = (await sessionRes.json().catch(() => ({}))) as {
-          authorized?: boolean;
-          error?: string;
-        };
-
-        if (!sessionRes.ok || !sessionData.authorized) {
-          await signOut(auth);
-          setHasAdminClaim(false);
-          setServerVerified(false);
-          setAdminMember(null);
-          const msg = sessionData.error || 'فشل التحقق من جلسة المدير.';
-          setAuthError(msg);
-          notify(msg, 'error');
-          return false;
-        }
-
+        setUser(toAppUser(cred.user));
+        setAdminMember(member);
         setHasAdminClaim(true);
         setServerVerified(true);
-
-        const member = await syncSignedInUserAndAdmin();
-        setAdminMember(member);
-
-        if (userCredential.user.email) {
-          const actor = {
-            uid: userCredential.user.uid,
-            email: userCredential.user.email,
-            displayName: userCredential.user.displayName || 'المدير الرئيسي',
-          };
-          const [seeded, migrated] = await Promise.all([
-            initializeStoreIfEmpty(actor).catch(() => false),
-            migrateStoreToApparelOnly(actor).catch(() => false),
-          ]);
-          if (seeded || migrated) {
-            await refreshStorefront();
-          }
-        }
-
         notify('تم تسجيل دخول المدير بنجاح', 'success');
         return true;
-      } catch (error) {
-        const code =
-          typeof error === 'object' && error !== null && 'code' in error
-            ? String((error as { code?: unknown }).code || '')
-            : '';
-
-        let message = 'تعذر إتمام تسجيل الدخول. يرجى التحقق من البيانات والمحاولة مرة أخرى.';
-        if (
-          code === 'auth/invalid-credential' ||
-          code === 'auth/wrong-password' ||
-          code === 'auth/user-not-found' ||
-          code === 'auth/invalid-email'
-        ) {
-          message = 'البريد الإلكتروني أو كلمة المرور غير صحيحة في Firebase Authentication.';
-        } else if (code === 'auth/user-disabled') {
-          message = 'تم تعطيل هذا الحساب في Firebase Authentication.';
-        } else if (code === 'auth/too-many-requests') {
-          message = 'تم حظر المحاولات مؤقتاً لكثرة الطلبات الفاشلة. يرجى المحاولة لاحقاً.';
-        } else if (code === 'auth/configuration-not-found' || code === 'auth/operation-not-allowed') {
-          message =
-            'تسجيل الدخول بالبريد الإلكتروني وكلمة المرور غير مفعل بعد في Firebase Console (Authentication → Sign-in method → Email/Password).';
-        } else if (code === 'auth/network-request-failed') {
-          message = 'تعذر الاتصال بخدمة Firebase Authentication. تحقق من اتصال الإنترنت.';
-        }
-
-        setAuthError(message);
-        notify(message, 'error');
+      } catch (err) {
+        const msg = mapFirebaseAuthError(err);
+        setAuthError(msg);
+        notify(msg, 'error');
         return false;
       } finally {
         signingInFlowRef.current = false;
         setSigningIn(false);
       }
     },
-    [notify, refreshStorefront, signingIn]
+    [notify, signingIn]
+  );
+
+  const signInCustomer = useCallback(
+    async (email: string, password: string) => {
+      try {
+        await signInWithEmailAndPassword(auth, email.trim(), password);
+        notify('تم تسجيل الدخول بنجاح', 'success');
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: mapFirebaseAuthError(err) };
+      }
+    },
+    [notify]
+  );
+
+  const signUpCustomer = useCallback(
+    async (fullName: string, email: string, password: string) => {
+      if (password.length < 6) {
+        return { ok: false, error: 'كلمة المرور يجب أن لا تقل عن 6 أحرف.' };
+      }
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        if (fullName.trim()) {
+          await updateProfile(cred.user, { displayName: fullName.trim() }).catch(() => {});
+        }
+        notify('تم إنشاء حسابك وتسجيل الدخول بنجاح', 'success');
+        return { ok: true, needsConfirmation: false };
+      } catch (err) {
+        return { ok: false, error: mapFirebaseAuthError(err) };
+      }
+    },
+    [notify]
+  );
+
+  const requestPasswordReset = useCallback(
+    async (email: string) => {
+      try {
+        await sendPasswordResetEmail(auth, email.trim());
+        notify('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.', 'success');
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: mapFirebaseAuthError(err) };
+      }
+    },
+    [notify]
   );
 
   const logout = useCallback(async () => {
-    try {
-      await signOut(auth);
-      setAdminMember(null);
-      setHasAdminClaim(false);
-      setServerVerified(false);
-      setAuthError(null);
-      notify('تم تسجيل الخروج بنجاح', 'info');
-    } catch {
-      notify('حدث خطأ أثناء تسجيل الخروج. يرجى المحاولة مرة أخرى.', 'error');
-    }
+    await signOut(auth);
+    setUser(null);
+    setAdminMember(null);
+    setHasAdminClaim(false);
+    setServerVerified(false);
+    setAuthError(null);
+    setUnreadUserNotifications(0);
+    notify('تم تسجيل الخروج بنجاح', 'info');
   }, [notify]);
 
   const runInitialSeed = useCallback(async () => {
-    if (!user || !user.email) return;
-    const actor = {
+    if (!user) return;
+    const seeded = await initializeStoreIfEmpty({
       uid: user.uid,
       email: user.email,
-      displayName: user.displayName || 'المدير الرئيسي',
-    };
-    const [seeded, migrated] = await Promise.all([
-      initializeStoreIfEmpty(actor),
-      migrateStoreToApparelOnly(actor),
-    ]);
-    if (seeded || migrated) {
-      notify('تمت تهيئة وتحديث متجر الملابس والأقسام والمقاسات بنجاح', 'success');
+      displayName: user.displayName,
+    });
+    if (seeded) {
+      notify('تمت تهيئة بيانات المتجر والأقسام (بما فيها شنط هاند ميد) بنجاح', 'success');
       await refreshStorefront();
     } else {
-      notify('بيانات متجر الملابس مهيأة بالفعل', 'info');
+      notify('بيانات المتجر مهيأة بالفعل', 'info');
     }
-  }, [user, notify, refreshStorefront]);
+  }, [notify, refreshStorefront, user]);
 
   const addToCart = useCallback(
     (newItem: CartItem) => {
@@ -502,8 +561,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       prev
         .map((item) => {
           if (item.key !== key) return item;
-          const clamped = Math.max(0, Math.min(item.maxStock, qty));
-          return { ...item, quantity: clamped };
+          return { ...item, quantity: Math.max(0, Math.min(item.maxStock, qty)) };
         })
         .filter((item) => item.quantity > 0)
     );
@@ -513,9 +571,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setCart((prev) => prev.filter((item) => item.key !== key));
   }, []);
 
-  const clearCart = useCallback(() => {
-    setCart([]);
-  }, []);
+  const clearCart = useCallback(() => setCart([]), []);
 
   const cartSubtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
@@ -533,13 +589,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         hasAdminClaim,
         serverVerified,
         hasPermission,
+        signInWithGoogle,
+        signInAdminGoogle,
         signInAdmin,
+        signInCustomer,
+        signUpCustomer,
+        requestPasswordReset,
         resendVerificationEmail,
         verifyCurrentAdminSession,
         signingIn,
         authError,
         clearAuthError,
         logout,
+        unreadUserNotifications,
+        setUnreadUserNotifications,
         settings,
         categories,
         banners,
@@ -564,7 +627,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       {children}
-      {/* Clean floating toast alerts */}
       {toasts.length > 0 && (
         <div className="fixed bottom-5 left-5 z-50 flex flex-col gap-2 max-w-sm no-print" dir="rtl">
           {toasts.map((t) => (

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Menu, Search, Shield, ShoppingBag, X } from 'lucide-react';
+import { Menu, Search, Shield, ShoppingBag, User, X } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 
 export function Navbar() {
@@ -13,6 +13,8 @@ export function Navbar() {
     setCartOpen,
     searchQuery,
     setSearchQuery,
+    user,
+    unreadUserNotifications,
   } = useStore();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -126,6 +128,20 @@ export function Navbar() {
 
             <button
               type="button"
+              onClick={() => navigate('/account')}
+              aria-label={user ? 'حسابي' : 'تسجيل الدخول'}
+              className="relative p-2 text-stone-600 hover:text-stone-900 transition-colors"
+            >
+              <User className="w-5 h-5" />
+              {unreadUserNotifications > 0 && (
+                <span className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center font-mono-num">
+                  {unreadUserNotifications > 9 ? '9+' : unreadUserNotifications}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setCartOpen(true)}
               className="inline-flex items-center gap-2 px-4 py-2 bg-stone-900 text-white text-sm font-semibold rounded-lg hover:bg-stone-800 transition-colors whitespace-nowrap shrink-0"
             >
@@ -221,6 +237,21 @@ export function Navbar() {
                 className="text-right py-1.5 hover:text-stone-950"
               >
                 تتبع طلبك
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigate('/account');
+                  setMobileMenuOpen(false);
+                }}
+                className="text-right py-1.5 hover:text-stone-950 flex items-center justify-between"
+              >
+                <span>{user ? 'حسابي وطلباتي' : 'تسجيل الدخول / حساب جديد'}</span>
+                {unreadUserNotifications > 0 && (
+                  <span className="font-mono-num text-xs px-1.5 py-0.5 rounded bg-red-600 text-white">
+                    {unreadUserNotifications}
+                  </span>
+                )}
               </button>
               <button
                 type="button"
